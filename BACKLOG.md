@@ -12,6 +12,12 @@ Source of truth: `freebsd-installer-design.html` (rev 8).
    the prototype + boot splash, to verify rendering, fonts, and driver
    detection (incl. GPU/DRM) on real hardware. Script must run on both
    amd64 and aarch64 hosts (cross-capable).
+   BIOS-boot support: set `vbe_max_resolution` alongside
+   `efi_max_resolution` in the media's loader.conf — the BIOS loader's
+   VBE support (FreeBSD 13+) yields vt_vbefb, same fbio+mmap contract
+   as efifb. Installer falls back to dialog bsdinstall when fbio
+   reports no linear fb / depth < 15; optional 16bpp path in blit()
+   for old VBE cards.
 3. **Stage 3 — real installer images.** Extend stage 2 to images that
    install a real minimal system (fetching dists/pkgbase from the
    network) for amd64 and aarch64. (= M4 below)
@@ -84,9 +90,12 @@ milestone within stage 1:
       overridable; appears only when something is missing from media
 - [ ] 09 desktop: logo tiles uniform treatment, console-only first-class,
       download size per choice
-- [ ] 10 accounts: root password + confirm + eye toggle; SSH-for-root
-      checkbox (default off); optional "Add a user account" button;
-      adduser(8) hint
+- [ ] 10 accounts: root password + confirm ('*' masked, mismatch and
+      required-password guards block Continue) and optional user via
+      "Add a user account" button (wheel group, exported to
+      installerconfig) — DONE; still missing: eye/reveal toggle,
+      SSH-for-root checkbox (default off), hostname moves to network
+      screen when that screen exists
 - [ ] 12 services: sshd/ntpd/powerd/dumpdev cards; hardening accordion
       "N of 12"
 - [ ] 13 summary: every decision one row, row-jump editing; single red

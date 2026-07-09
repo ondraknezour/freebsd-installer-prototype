@@ -46,7 +46,8 @@ int text8_width(const char *utf8);
 enum {
 	HID_NONE = 0, HID_BACK, HID_CONT, HID_LIVE, HID_RESCUE,
 	HID_OPT0, HID_OPT1, HID_OPT2, HID_ENC,
-	HID_FLD0, HID_FLD1, HID_FLD2, HID_FLD3,
+	HID_FLD0, HID_FLD1, HID_FLD2, HID_FLD3, HID_FLD4, HID_FLD5,
+	HID_ADDUSER, HID_SAVE,
 	HID_HW0, HID_HW1, HID_HW2, HID_HW3,
 	HID_DD0, HID_DD1, HID_DD2, HID_DD3,
 	HID_DD4, HID_DD5, HID_DD6, HID_DD7,
@@ -97,15 +98,25 @@ int loc_option_count(int field);
 const char *loc_option_name(int field, int idx);
 void loc_country_defaults(int country, int *tz, int *lang, int *kmap);
 
+/* accounts screen state (owned by main, drawn by the renderer) */
+typedef struct {
+	char host[32];
+	char pw[32], pw2[32];           /* root password + confirmation */
+	char user[32];                  /* optional first user          */
+	char userpw[32], userpw2[32];   /* its password + confirmation  */
+	int user_open;                  /* user section expanded        */
+	int tried;                      /* Continue pressed with bad pw */
+} acctstate;
+
 /* screens */
 void screen_welcome(surface *s, int pressed, int focus);
 void screen_location(surface *s, const locstate *st, int focus);
 void screen_hardware(surface *s, const hwitem *it, int n,
     const int *checked, int focus, const char *autoline);
 void screen_disk(surface *s, int sel, int focus, int encrypt);
-void screen_accounts(surface *s, const char *host, const char *pw, int focus);
+void screen_accounts(surface *s, const acctstate *st, int focus);
 void screen_summary(surface *s, int disk_sel, int enc, const char *host,
-    int focus);
+    int focus, int saved);
 void screen_done(surface *s, const char *path);
 
 #endif

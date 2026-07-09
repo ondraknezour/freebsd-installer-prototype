@@ -94,9 +94,20 @@ int main(int argc, char **argv)
 		    "(network), vtblk (storage), virtio_gpu (display)");
 		save(&s, "shot-hardware-ok.bmp");
 		screen_disk(&s, 0, 0, 1); save(&s, "shot-disk.bmp");
-		screen_accounts(&s, "knezour-nb", "tajneheslo", 1);
-		save(&s, "shot-accounts.bmp");
-		screen_summary(&s, 0, 1, "knezour-nb", 0);
+		{
+			static acctstate ac;
+			snprintf(ac.host, sizeof(ac.host), "knezour-nb");
+			snprintf(ac.pw, sizeof(ac.pw), "tajneheslo");
+			snprintf(ac.pw2, sizeof(ac.pw2), "tajneheslo");
+			screen_accounts(&s, &ac, 1);
+			save(&s, "shot-accounts.bmp");
+			ac.user_open = 1;
+			snprintf(ac.user, sizeof(ac.user), "ondra");
+			snprintf(ac.pw2, sizeof(ac.pw2), "tajnehesl");
+			screen_accounts(&s, &ac, 4);
+			save(&s, "shot-accounts-user.bmp");
+		}
+		screen_summary(&s, 0, 1, "knezour-nb", 0, 1);
 		save(&s, "shot-summary.bmp");
 		screen_done(&s, "/tmp/installerconfig"); save(&s, "shot-done.bmp");
 	}

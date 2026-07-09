@@ -50,8 +50,8 @@ static volatile sig_atomic_t want_redraw, want_exit, vt_away;
 static int sc = SC_WELCOME;
 static int focus;                       /* ring index on current screen */
 static int dsel = 0, denc = 1;
-static char hostname[32] = "freebsd";
-static char rootpw[32] = "";
+static acctstate acst = { .host = "freebsd" };
+static int sum_saved;                   /* summary: config exported */
 static hwitem hw[4];
 static int hwn, hwchk[4];
 static char hwauto[192];                /* "already driving: ..." line */
@@ -286,10 +286,17 @@ export_config(void)
 	}
 	fprintf(f, "DISTRIBUTIONS=\"kernel.txz base.txz\"\n\n");
 	fprintf(f, "#!/bin/sh\n");
-	fprintf(f, "sysrc hostname=\"%s\"\n", hostname);
+	fprintf(f, "sysrc hostname=\"%s\"\n", acst.host);
 	fprintf(f, "sysrc sshd_enable=YES ntpd_enable=YES\n");
-	if (rootpw[0] != '\0')
-		fprintf(f, "echo '%s' | pw usermod root -h 0\n", rootpw);
+	if (acst.pw[0] != '\0')
+		fprintf(f, "echo '%s' | pw usermod root -h 0\n", acst.pw);
+	if (acst.user_open && acst.user[0] != '\0') {
+		fprintf(f, "pw useradd -n '%s' -m -G wheel -s /bin/sh\n",
+		    acst.user);
+		if (acst.userpw[0] != '\0')
+			fprintf(f, "echo '%s' | pw usermod '%s' -h 0\n",
+			    acst.userpw, acst.user);
+	}
 	fprintf(f, "tzsetup %s\n", loc_option_name(1, loc.tz));
 	fclose(f);
 	return 0;
@@ -358,9 +365,9 @@ draw(void)
 	case SC_HW:      screen_hardware(&scr, hw, hwn, hwchk, focus,
 	                     hwauto); break;
 	case SC_DISK:    screen_disk(&scr, dsel, focus, denc); break;
-	case SC_ACCT:    screen_accounts(&scr, hostname, rootpw, focus); break;
-	case SC_SUM:     screen_summary(&scr, dsel, denc, hostname, focus);
-	                 break;
+	case SC_ACCT:    screen_accounts(&scr, &acst, focus); break;
+	case SC_SUM:     screen_summary(&scr, dsel, denc, acst.host, focus,
+	                     sum_saved); break;
 	case SC_DONE:    screen_done(&scr, CFG_PATH); break;
 	}
 	want_redraw = 1;
@@ -369,6 +376,16 @@ draw(void)
 static void
 go(int dir)
 {
+	/* the accounts screen requires a confirmed root password and,
+	 * when a user is being added, a confirmed user password */
+	if (dir > 0 && sc == SC_ACCT &&
+	    (acst.pw[0] == '\0' || strcmp(acst.pw, acst.pw2) != 0 ||
+	     (acst.user_open && acst.user[0] != '\0' &&
+	      strcmp(acst.userpw, acst.userpw2) != 0))) {
+		acst.tried = 1;
+		draw();
+		return;
+	}
 	if (dir > 0 && sc == SC_SUM) {
 		if (export_config() == 0)
 			sc = SC_DONE;
@@ -381,6 +398,7 @@ go(int dir)
 	}
 	focus = 0;
 	loc.open = -1;
+	sum_saved = 0;
 	draw();
 	/* never land the default focus on Back */
 	if (ui_focused_id() == HID_BACK && ui_count() > 1) {
@@ -426,8 +444,19 @@ loc_select(int fld, int idx)
 static void
 ui_activate(int id)
 {
-	int ix;
+	int ix, was;
 
+	/* an open dropdown closes on any interaction outside its rows;
+	 * clicking the field that opened it just closes (toggle) */
+	if (sc == SC_LOC && loc.open >= 0 &&
+	    !(id >= HID_DD0 && id <= HID_DD7)) {
+		was = loc.open;
+		loc.open = -1;
+		if (id == HID_NONE || id == HID_FLD0 + was) {
+			draw();
+			return;
+		}
+	}
 	if (id == HID_NONE)
 		return;
 	if (id == HID_CONT) { go(1); return; }
@@ -460,6 +489,20 @@ ui_activate(int id)
 		else if (id == HID_ENC)
 			denc = !denc;
 		break;
+	case SC_SUM:
+		if (id == HID_SAVE && export_config() == 0)
+			sum_saved = 1;
+		break;
+	case SC_ACCT:
+		if (id == HID_ADDUSER) {
+			acst.user_open = !acst.user_open;
+			if (!acst.user_open) {
+				acst.user[0] = '\0';
+				acst.userpw[0] = '\0';
+				acst.userpw2[0] = '\0';
+			}
+		}
+		break;
 	}
 	draw();
 }
@@ -471,8 +514,12 @@ edit_key(char c)
 	char *buf;
 	size_t n, max;
 
-	if (id == HID_FLD0)      { buf = hostname; max = sizeof(hostname) - 1; }
-	else if (id == HID_FLD1) { buf = rootpw;   max = sizeof(rootpw) - 1; }
+	if (id == HID_FLD0)      { buf = acst.host;   max = sizeof(acst.host) - 1; }
+	else if (id == HID_FLD1) { buf = acst.pw;     max = sizeof(acst.pw) - 1; }
+	else if (id == HID_FLD2) { buf = acst.pw2;    max = sizeof(acst.pw2) - 1; }
+	else if (id == HID_FLD3) { buf = acst.user;   max = sizeof(acst.user) - 1; }
+	else if (id == HID_FLD4) { buf = acst.userpw; max = sizeof(acst.userpw) - 1; }
+	else if (id == HID_FLD5) { buf = acst.userpw2; max = sizeof(acst.userpw2) - 1; }
 	else return;
 	n = strlen(buf);
 	if (c == 8 || c == 127) {
@@ -526,7 +573,8 @@ handle_key(char c)
 		return;
 	}
 	if (sc == SC_ACCT && (c >= 32 || c == 8 || c == 127) &&
-	    c != '\t') {
+	    c != '\t' &&
+	    ui_focused_id() >= HID_FLD0 && ui_focused_id() <= HID_FLD5) {
 		edit_key(c);
 		return;
 	}
@@ -535,8 +583,10 @@ handle_key(char c)
 		want_exit = 1;
 		break;
 	case '\t':
+		/* Tab in an open dropdown selects the highlighted row,
+		 * closes the list, and moves on — form-style behavior */
 		if (sc == SC_LOC && loc.open >= 0)
-			break;                  /* list nav owns the keys */
+			loc_select(loc.open, loc.open_idx);
 		focus_move(1);
 		break;
 	case ' ':
@@ -558,7 +608,8 @@ handle_key(char c)
 			go(-1);
 		} else if (sc == SC_LOC && id >= HID_FLD0 && id <= HID_FLD3) {
 			ui_activate(id);        /* open the dropdown */
-		} else if (id == HID_LIVE || id == HID_RESCUE) {
+		} else if (id == HID_LIVE || id == HID_RESCUE ||
+		    id == HID_ADDUSER || id == HID_SAVE) {
 			ui_activate(id);
 		} else {
 			go(1);                  /* default action */
@@ -578,7 +629,7 @@ handle_mouse_evdev(void)
 {
 	struct input_event ev[16];
 	ssize_t n;
-	int i, id, clicked = 0, moved = 0;
+	int i, clicked = 0, moved = 0;
 
 	n = read(mfd, ev, sizeof(ev));
 	if (n < (ssize_t)sizeof(ev[0]))
@@ -615,11 +666,8 @@ handle_mouse_evdev(void)
 	if (my < 0) my = 0;
 	if (mx >= fbw) mx = fbw - 1;
 	if (my >= fbh) my = fbh - 1;
-	if (clicked) {
-		id = hot_hit(mx, my);
-		if (id != HID_NONE)
-			ui_activate(id);
-	}
+	if (clicked)
+		ui_activate(hot_hit(mx, my));
 	if (moved || clicked)
 		want_redraw = 1;
 }
@@ -636,7 +684,7 @@ handle_mouse(void)
 	static int have;
 	unsigned char *p;
 	ssize_t n;
-	int dx, dy, btn, id, moved = 0;
+	int dx, dy, btn, moved = 0;
 
 	n = read(mfd, buf + have, sizeof(buf) - have);
 	if (n <= 0)
@@ -658,11 +706,8 @@ handle_mouse(void)
 		if (mx >= fbw) mx = fbw - 1;
 		if (my >= fbh) my = fbh - 1;
 		btn = !(p[0] & 0x04);           /* left, active low */
-		if (btn && !mbtn) {
-			id = hot_hit(mx, my);
-			if (id != HID_NONE)
-				ui_activate(id);
-		}
+		if (btn && !mbtn)
+			ui_activate(hot_hit(mx, my));
 		mbtn = btn;
 		moved = 1;
 		p += mouse_psize;

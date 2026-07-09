@@ -331,18 +331,32 @@ void render_console_info(int installer_vt, int log_vt)
 
 /* ---------------- shared chrome ---------------- */
 /*
- * Soft shadow: layered expanding rounded rects with low alpha — the
- * cheap analog of the design doc's precomputed 1D blur kernel. Drawn
- * once per redraw on exactly two surfaces: the focused/selected card
- * and the primary button.
+ * Soft shadow: layered rounded rects with low alpha, biased downward —
+ * the cheap analog of the design doc's precomputed 1D blur kernel.
+ * Starts below the top edge so the surface never gets a dark halo.
+ * Drawn on exactly two surfaces: the focused/selected card and the
+ * primary button.
  */
 static void soft_shadow(surface *s, int x, int y, int w, int h, int r)
 {
+	static const uint8_t la[4] = { 14, 10, 6, 4 };
 	int i;
 
-	for (i = 6; i >= 1; i--)
-		rrect_a(s, x - i + 1, y - i + 4, w + 2 * i - 2, h + 2 * i - 2,
-		    r + i, 0x453a2c, (uint8_t)(5 + (6 - i) * 4));
+	for (i = 3; i >= 0; i--)
+		rrect_a(s, x - i - 1, y + 2, w + 2 * (i + 1), h + 1 + i,
+		    r + i + 1, 0x6e2020, la[i]);
+}
+
+/*
+ * Keyboard focus indicator for buttons: a red outline floating 3px
+ * outside the element, canvas showing through the gap. Unmissable at
+ * a glance, cheap to draw, and identical on every button.
+ */
+static void focus_ring(surface *s, int x, int y, int w, int h, int r)
+{
+	/* canvas-colored gap first, so the ring never sits on a shadow */
+	rrect_line(s, x - 6, y - 6, w + 12, h + 12, r + 6, 4, C_CANVAS);
+	rrect_line(s, x - 8, y - 8, w + 16, h + 16, r + 8, 2, C_RED);
 }
 
 static void header(surface *s, const char *label, int filled)
@@ -366,16 +380,18 @@ static void footer(surface *s, int cx, int y, const char *action)
 
 	f = ui_item(cx + 48, y, 96, 40, HID_BACK);
 	rrect(s, cx + 48, y, 96, 40, 8, C_CARD);
-	rrect_line(s, cx + 48, y, 96, 40, 8, f ? 2 : 1, f ? C_RED : C_SEG);
-	ptext(s, cx + 48 + 18, y + 10, F_SM, "← Back", f ? C_TEXT : C_HDR);
+	rrect_line(s, cx + 48, y, 96, 40, 8, 1, C_SEG);
+	ptext(s, cx + 48 + 18, y + 10, F_SM, "← Back", C_HDR);
+	if (f)
+		focus_ring(s, cx + 48, y, 96, 40, 8);
 
 	bw = ptext_w(F_SMB, action) + 48;
 	f = ui_item(cx + 592 - bw, y, bw, 40, HID_CONT);
 	soft_shadow(s, cx + 592 - bw, y, bw, 40, 8);
-	rrect(s, cx + 592 - bw, y, bw, 40, 8, f ? 0x8a2424 : C_RED);
-	if (f)
-		rrect_line(s, cx + 592 - bw, y, bw, 40, 8, 2, 0x5e1717);
+	rrect(s, cx + 592 - bw, y, bw, 40, 8, C_RED);
 	ptext(s, cx + 592 - bw + 24, y + 10, F_SMB, action, 0xffffff);
+	if (f)
+		focus_ring(s, cx + 592 - bw, y, bw, 40, 8);
 }
 
 /* small "auto" style badge after a field label; returns new x */
@@ -439,9 +455,9 @@ void screen_welcome(surface *s, int pressed, int focus)
 	if (!pressed)
 		soft_shadow(s, x, y, bw, 46, 8);
 	rrect(s, x, y + (pressed ? 2 : 0), bw, 46, 8, pressed ? 0x7c2222 : C_RED);
-	if (f)
-		rrect_line(s, x, y + (pressed ? 2 : 0), bw, 46, 8, 2, 0x5e1717);
 	ptext(s, x + 32, y + 12 + (pressed ? 2 : 0), F_SMB, btn, 0xffffff);
+	if (f)
+		focus_ring(s, x, y, bw, 46, 8);
 
 	x = cx + 320 - ptext_w(F_SM, "▶ Live system    ·    Rescue shell") / 2;
 	tw = ptext_w(F_SM, "▶ Live system");
@@ -753,12 +769,34 @@ void screen_disk(surface *s, int sel, int focus, int encrypt)
 	footer(s, cx, y + 10, "Continue →");
 }
 
-void screen_accounts(surface *s, const char *host, const char *pw, int focus)
+/* editable field with '*' masking and a text cursor when focused */
+static void edit_field(surface *s, int x, int y, int w, const char *lab,
+    const char *val, int mask, int focus, int id)
 {
-	char masked[48];
+	char shown[40];
 	size_t i, n;
-	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
 	int f;
+
+	if (mask) {
+		n = strlen(val);
+		if (n > sizeof(shown) - 1)
+			n = sizeof(shown) - 1;
+		for (i = 0; i < n; i++)
+			shown[i] = '*';
+		shown[n] = '\0';
+		val = shown;
+	}
+	f = ui_item(x, y, w, 56, id);
+	field(s, x, y, w, lab, NULL, *val ? val : " ", f);
+	if (f)
+		rect(s, x + 16 + ptext_w(F_SM, val) + 2, y + 28, 2, 18, C_RED);
+	(void)focus;
+}
+
+void screen_accounts(surface *s, const acctstate *st, int focus)
+{
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int f, y, mismatch, bw;
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
@@ -766,40 +804,81 @@ void screen_accounts(surface *s, const char *host, const char *pw, int focus)
 	fill(s, C_CANVAS);
 	header(s, "Accounts", 8);
 
-	ptext(s, cx + 48, cy + 70, F_LG, "Name the system, set the root "
+	ptext(s, cx + 48, cy + 60, F_LG, "Name the system, set the root "
 	    "password", C_TEXT);
-	ptext(s, cx + 48, cy + 118, F_SM,
+	ptext(s, cx + 48, cy + 104, F_SM,
 	    "Type into the focused field. Root is the only account the "
 	    "system needs.", C_SEC);
 
-	f = ui_item(cx + 48, cy + 156, 544, 56, HID_FLD0);
-	field(s, cx + 48, cy + 156, 544, "Hostname", NULL,
-	    *host ? host : " ", f);
-	if (f)
-		rect(s, cx + 48 + 16 + ptext_w(F_SM, host) + 2, cy + 156 + 28,
-		    2, 18, C_RED);
+	edit_field(s, cx + 48, cy + 140, 544, "Hostname", st->host, 0,
+	    focus, HID_FLD0);
+	edit_field(s, cx + 48, cy + 208, 264, "Root password", st->pw, 1,
+	    focus, HID_FLD1);
+	edit_field(s, cx + 328, cy + 208, 264, "Confirm password", st->pw2, 1,
+	    focus, HID_FLD2);
 
-	n = strlen(pw);
-	if (n > 14) n = 14;             /* bullets: 3 bytes each in UTF-8 */
-	for (i = 0; i < n; i++)
-		memcpy(masked + i * 3, "\xe2\x80\xa2", 3);
-	masked[n * 3] = 0;
-	f = ui_item(cx + 48, cy + 224, 264, 56, HID_FLD1);
-	field(s, cx + 48, cy + 224, 264, "Root password", NULL,
-	    n ? masked : " ", f);
-	if (f)
-		rect(s, cx + 48 + 16 + ptext_w(F_SM, masked) + 2, cy + 224 + 28,
-		    2, 18, C_RED);
+	y = cy + 276;
+	mismatch = st->pw2[0] != '\0' && strcmp(st->pw, st->pw2) != 0;
+	if (mismatch) {
+		ptext(s, cx + 48, y, F_SM, "The passwords do not match.",
+		    C_RED);
+		y += 26;
+	} else if (st->tried && st->pw[0] == '\0') {
+		ptext(s, cx + 48, y, F_SM,
+		    "A root password is required to continue.", C_RED);
+		y += 26;
+	} else if (st->tried && strcmp(st->pw, st->pw2) != 0) {
+		ptext(s, cx + 48, y, F_SM,
+		    "Confirm the root password to continue.", C_RED);
+		y += 26;
+	}
 
-	ptext(s, cx + 48, cy + 300, F_SM,
-	    "A user account can be added here or any time later with "
-	    "adduser(8).", C_MUT);
+	if (st->user_open) {
+		edit_field(s, cx + 48, y + 8, 264, "Username", st->user, 0,
+		    focus, HID_FLD3);
+		edit_field(s, cx + 48, y + 76, 264, "User password",
+		    st->userpw, 1, focus, HID_FLD4);
+		edit_field(s, cx + 328, y + 76, 264, "Confirm password",
+		    st->userpw2, 1, focus, HID_FLD5);
+		if (st->userpw2[0] != '\0' &&
+		    strcmp(st->userpw, st->userpw2) != 0) {
+			ptext(s, cx + 48, y + 142, F_SM,
+			    "The user passwords do not match.", C_RED);
+		} else if (st->tried && st->user[0] != '\0' &&
+		    strcmp(st->userpw, st->userpw2) != 0) {
+			ptext(s, cx + 48, y + 142, F_SM,
+			    "Confirm the user password to continue.", C_RED);
+		} else {
+			ptext(s, cx + 48, y + 142, F_SM,
+			    "The user is created in the wheel group "
+			    "(can use su).", C_MUT);
+		}
+		y += 172;
+	} else {
+		ptext(s, cx + 48, y + 8, F_SM,
+		    "More accounts can be added any time later with "
+		    "adduser(8).", C_MUT);
+		y += 8;
+	}
 
-	footer(s, cx, cy + 386, "Continue →");
+	/* secondary button: add / remove the optional user account */
+	{
+		const char *tx = st->user_open ? "- Remove user account"
+		    : "+ Add a user account";
+		bw = ptext_w(F_SM, tx) + 36;
+		f = ui_item(cx + 48, y + 34, bw, 36, HID_ADDUSER);
+		rrect(s, cx + 48, y + 34, bw, 36, 8, C_CARD);
+		rrect_line(s, cx + 48, y + 34, bw, 36, 8, 1, C_SEG);
+		ptext(s, cx + 48 + 18, y + 34 + 8, F_SM, tx, C_HDR);
+		if (f)
+			focus_ring(s, cx + 48, y + 34, bw, 36, 8);
+	}
+
+	footer(s, cx, y + 106, "Continue →");
 }
 
 void screen_summary(surface *s, int disk_sel, int enc, const char *host,
-    int focus)
+    int focus, int saved)
 {
 	static const char *disks[3] = {
 		"ada0 — ZFS on root", "ada0 — UFS", "ada0 — manual layout" };
@@ -839,7 +918,42 @@ void screen_summary(surface *s, int disk_sel, int enc, const char *host,
 	    "All data on ada0 (Samsung SSD 870 EVO, 238 GB) will be erased.",
 	    0x7c2222);
 
-	footer(s, cx, y + 76, "Save config →");
+	if (saved)
+		ptext(s, cx + 48, y + 62, F_SM,
+		    "Saved to /tmp/installerconfig — replay with "
+		    "bsdinstall script.", 0x3c5a2e);
+
+	/* three actions: Back · Save install script · Erase and install */
+	{
+		static const char *stx = "Save install script";
+		static const char *itx = "Erase ada0 and install →";
+		int fy = y + 90, f, sw, iw, sx;
+
+		f = ui_item(cx + 48, fy, 84, 40, HID_BACK);
+		rrect(s, cx + 48, fy, 84, 40, 8, C_CARD);
+		rrect_line(s, cx + 48, fy, 84, 40, 8, 1, C_SEG);
+		ptext(s, cx + 48 + 14, fy + 10, F_SM, "← Back", C_HDR);
+		if (f)
+			focus_ring(s, cx + 48, fy, 84, 40, 8);
+
+		iw = ptext_w(F_SMB, itx) + 36;
+		sw = ptext_w(F_SM, stx) + 28;
+		sx = cx + 592 - iw - 10 - sw;
+
+		f = ui_item(sx, fy, sw, 40, HID_SAVE);
+		rrect(s, sx, fy, sw, 40, 8, C_CARD);
+		rrect_line(s, sx, fy, sw, 40, 8, 1, C_SEG);
+		ptext(s, sx + 14, fy + 10, F_SM, stx, C_HDR);
+		if (f)
+			focus_ring(s, sx, fy, sw, 40, 8);
+
+		f = ui_item(cx + 592 - iw, fy, iw, 40, HID_CONT);
+		soft_shadow(s, cx + 592 - iw, fy, iw, 40, 8);
+		rrect(s, cx + 592 - iw, fy, iw, 40, 8, C_RED);
+		ptext(s, cx + 592 - iw + 18, fy + 10, F_SMB, itx, 0xffffff);
+		if (f)
+			focus_ring(s, cx + 592 - iw, fy, iw, 40, 8);
+	}
 }
 
 void screen_done(surface *s, const char *path)
