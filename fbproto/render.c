@@ -251,12 +251,19 @@ int ptext_w(int f, const char *utf8)
 	return w;
 }
 
-/* ---------------- hotspots ---------------- */
-#define HOT_MAX 24
+/* ---------------- unified focus ring + hotspots ---------------- */
+#define HOT_MAX 32
 static struct { int x, y, w, h, id; } hots[HOT_MAX];
 static int nhots;
+static int foc_cur, foc_n, foc_id_cur;
 
-void hot_reset(void) { nhots = 0; }
+void ui_reset(int focus_index)
+{
+	nhots = 0;
+	foc_cur = focus_index;
+	foc_n = 0;
+	foc_id_cur = HID_NONE;
+}
 
 static void hot_add(int x, int y, int w, int h, int id)
 {
@@ -266,6 +273,34 @@ static void hot_add(int x, int y, int w, int h, int id)
 		hots[nhots].id = id;
 		nhots++;
 	}
+}
+
+static int foc_ids[HOT_MAX];
+
+int ui_item(int x, int y, int w, int h, int id)
+{
+	int focused = (foc_n == foc_cur);
+
+	hot_add(x, y, w, h, id);
+	if (focused)
+		foc_id_cur = id;
+	if (foc_n < HOT_MAX)
+		foc_ids[foc_n] = id;
+	foc_n++;
+	return focused;
+}
+
+int ui_count(void) { return foc_n; }
+int ui_focused_id(void) { return foc_id_cur; }
+
+int ui_index_of(int id)
+{
+	int i;
+
+	for (i = 0; i < foc_n && i < HOT_MAX; i++)
+		if (foc_ids[i] == id)
+			return i;
+	return -1;
 }
 
 int hot_hit(int x, int y)
@@ -295,6 +330,21 @@ void render_console_info(int installer_vt, int log_vt)
 }
 
 /* ---------------- shared chrome ---------------- */
+/*
+ * Soft shadow: layered expanding rounded rects with low alpha — the
+ * cheap analog of the design doc's precomputed 1D blur kernel. Drawn
+ * once per redraw on exactly two surfaces: the focused/selected card
+ * and the primary button.
+ */
+static void soft_shadow(surface *s, int x, int y, int w, int h, int r)
+{
+	int i;
+
+	for (i = 6; i >= 1; i--)
+		rrect_a(s, x - i + 1, y - i + 4, w + 2 * i - 2, h + 2 * i - 2,
+		    r + i, 0x453a2c, (uint8_t)(5 + (6 - i) * 4));
+}
+
 static void header(surface *s, const char *label, int filled)
 {
 	int i;
@@ -312,24 +362,38 @@ static void header(surface *s, const char *label, int filled)
 
 static void footer(surface *s, int cx, int y, const char *action)
 {
-	int bw;
+	int bw, f;
 
+	f = ui_item(cx + 48, y, 96, 40, HID_BACK);
 	rrect(s, cx + 48, y, 96, 40, 8, C_CARD);
-	rrect_line(s, cx + 48, y, 96, 40, 8, 1, C_SEG);
-	ptext(s, cx + 48 + 18, y + 10, F_SM, "← Back", C_HDR);
-	hot_add(cx + 48, y, 96, 40, HID_BACK);
+	rrect_line(s, cx + 48, y, 96, 40, 8, f ? 2 : 1, f ? C_RED : C_SEG);
+	ptext(s, cx + 48 + 18, y + 10, F_SM, "← Back", f ? C_TEXT : C_HDR);
+
 	bw = ptext_w(F_SMB, action) + 48;
-	rrect_a(s, cx + 592 - bw + 2, y + 4, bw, 40, 8, 0x781e1e, 50);
-	rrect(s, cx + 592 - bw, y, bw, 40, 8, C_RED);
+	f = ui_item(cx + 592 - bw, y, bw, 40, HID_CONT);
+	soft_shadow(s, cx + 592 - bw, y, bw, 40, 8);
+	rrect(s, cx + 592 - bw, y, bw, 40, 8, f ? 0x8a2424 : C_RED);
+	if (f)
+		rrect_line(s, cx + 592 - bw, y, bw, 40, 8, 2, 0x5e1717);
 	ptext(s, cx + 592 - bw + 24, y + 10, F_SMB, action, 0xffffff);
-	hot_add(cx + 592 - bw, y, bw, 40, HID_CONT);
+}
+
+/* small "auto" style badge after a field label; returns new x */
+static int badge(surface *s, int x, int y, const char *tx,
+    uint32_t bg, uint32_t fg)
+{
+	int bw = ptext_w(F_SM, tx) + 14;
+
+	rrect(s, x, y, bw, 20, 4, bg);
+	ptext(s, x + 7, y + 1, F_SM, tx, fg);
+	return x + bw;
 }
 
 static void field(surface *s, int x, int y, int w, const char *lab,
-    const char *val, int focus, int id)
+    const char *badge_tx, const char *val, int focus)
 {
 	if (focus) {
-		rrect_a(s, x + 2, y + 3, w, 56, 8, 0x3c3228, 30);
+		soft_shadow(s, x, y, w, 56, 8);
 		rrect(s, x, y, w, 56, 8, C_CARD);
 		rrect_line(s, x, y, w, 56, 8, 2, C_RED);
 	} else {
@@ -337,15 +401,17 @@ static void field(surface *s, int x, int y, int w, const char *lab,
 		rrect_line(s, x, y, w, 56, 8, 1, C_BORDER);
 	}
 	ptext(s, x + 16, y + 7, F_SM, lab, C_MUT);
+	if (badge_tx != NULL)
+		badge(s, x + 16 + ptext_w(F_SM, lab) + 8, y + 6, badge_tx,
+		    0xf1efe8, 0x6e6a62);
 	ptext(s, x + 16, y + 28, F_SM, val, C_TEXT);
-	hot_add(x, y, w, 56, id);
 }
 
 /* ---------------- screens ---------------- */
-void screen_welcome(surface *s, int pressed)
+void screen_welcome(surface *s, int pressed, int focus)
 {
 	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
-	int x, y, bw;
+	int x, y, bw, f, tw;
 	char consoles[128];
 	char title[64];
 
@@ -355,7 +421,7 @@ void screen_welcome(surface *s, int pressed)
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Welcome", 1);
 
@@ -369,21 +435,27 @@ void screen_welcome(surface *s, int pressed)
 	bw = ptext_w(F_SMB, btn) + 64;
 	x = cx + 320 - bw / 2;
 	y = cy + 300;
-	if (!pressed) {
-		rrect_a(s, x + 2, y + 5, bw, 46, 8, 0x781e1e, 60);
-		rrect_a(s, x + 1, y + 3, bw, 46, 8, 0x781e1e, 40);
-	}
+	f = ui_item(x, y, bw, 46, HID_CONT);
+	if (!pressed)
+		soft_shadow(s, x, y, bw, 46, 8);
 	rrect(s, x, y + (pressed ? 2 : 0), bw, 46, 8, pressed ? 0x7c2222 : C_RED);
+	if (f)
+		rrect_line(s, x, y + (pressed ? 2 : 0), bw, 46, 8, 2, 0x5e1717);
 	ptext(s, x + 32, y + 12 + (pressed ? 2 : 0), F_SMB, btn, 0xffffff);
-	hot_add(x, y, bw, 46, HID_CONT);
 
 	x = cx + 320 - ptext_w(F_SM, "▶ Live system    ·    Rescue shell") / 2;
-	x = ptext(s, x, cy + 376, F_SM, "▶ Live system", C_SEC);
-	hot_add(x - ptext_w(F_SM, "▶ Live system"), cy + 376,
-	    ptext_w(F_SM, "▶ Live system"), 20, HID_LIVE);
+	tw = ptext_w(F_SM, "▶ Live system");
+	f = ui_item(x, cy + 372, tw, 24, HID_LIVE);
+	x = ptext(s, x, cy + 376, F_SM, "▶ Live system", f ? C_RED : C_SEC);
+	if (f)
+		rect(s, x - tw, cy + 396, tw, 2, C_RED);
 	x = ptext(s, x, cy + 376, F_SM, "    ·    ", C_MUT);
-	ptext(s, x, cy + 376, F_SM, "Rescue shell", C_SEC);
-	hot_add(x, cy + 376, ptext_w(F_SM, "Rescue shell"), 20, HID_RESCUE);
+	tw = ptext_w(F_SM, "Rescue shell");
+	f = ui_item(x, cy + 372, tw, 24, HID_RESCUE);
+	ptext(s, x, cy + 376, F_SM, "Rescue shell", f ? C_RED : C_SEC);
+	if (f)
+		rect(s, x, cy + 396, tw, 2, C_RED);
+	x += tw;
 
 	if (ci_vt > 0)
 		snprintf(consoles, sizeof(consoles),
@@ -396,13 +468,105 @@ void screen_welcome(surface *s, int pressed)
 	ptext(s, x, cy + 410, F_SM, consoles, C_MUT);
 }
 
-void screen_location(surface *s, int focus)
+/* ---- location option data ----
+ * Prototype subset; the real installer generates the country list from
+ * base zoneinfo/locale data. Language names limited to what the DejaVu
+ * atlas covers. */
+static const struct {
+	const char *name;
+	int tz, lang, kmap;             /* default option indices */
+} loc_countries[] = {
+	{ "Czechia",         0, 0, 0 },
+	{ "Slovakia",        1, 1, 1 },
+	{ "Germany",         2, 2, 2 },
+	{ "Austria",         3, 2, 2 },
+	{ "Poland",          4, 3, 3 },
+	{ "United Kingdom",  5, 4, 4 },
+	{ "United States",   6, 4, 5 },
+};
+static const char *loc_tzs[] = {
+	"Europe/Prague", "Europe/Bratislava", "Europe/Berlin",
+	"Europe/Vienna", "Europe/Warsaw", "Europe/London",
+	"America/New_York",
+};
+static const char *loc_langs[] = {
+	"Čeština", "Slovenčina", "Deutsch", "Polski", "English",
+};
+static const char *loc_kmaps[] = {
+	"Czech (QWERTZ)", "Slovak (QWERTZ)", "German", "Polish",
+	"UK", "US",
+};
+
+#define N(a) (int)(sizeof(a) / sizeof((a)[0]))
+
+int loc_option_count(int field)
 {
+	switch (field) {
+	case 0: return N(loc_countries);
+	case 1: return N(loc_tzs);
+	case 2: return N(loc_langs);
+	default: return N(loc_kmaps);
+	}
+}
+
+const char *loc_option_name(int field, int idx)
+{
+	if (idx < 0 || idx >= loc_option_count(field))
+		return "?";
+	switch (field) {
+	case 0: return loc_countries[idx].name;
+	case 1: return loc_tzs[idx];
+	case 2: return loc_langs[idx];
+	default: return loc_kmaps[idx];
+	}
+}
+
+void loc_country_defaults(int country, int *tz, int *lang, int *kmap)
+{
+	if (country < 0 || country >= N(loc_countries))
+		country = 0;
+	*tz = loc_countries[country].tz;
+	*lang = loc_countries[country].lang;
+	*kmap = loc_countries[country].kmap;
+}
+
+/* open dropdown option list, drawn last so it overlays the screen */
+static void dropdown(surface *s, int x, int y, int w, int field,
+    int sel, int hi)
+{
+	int n = loc_option_count(field);
+	int i, h = n * 34 + 8;
+
+	soft_shadow(s, x, y, w, h, 8);
+	rrect(s, x, y, w, h, 8, C_CARD);
+	rrect_line(s, x, y, w, h, 8, 1, C_BORDER);
+	for (i = 0; i < n; i++) {
+		if (i == hi)
+			rect(s, x + 4, y + 4 + i * 34, w - 8, 34, 0xf3e7e7);
+		ptext(s, x + 16, y + 4 + i * 34 + 7, i == sel ? F_SMB : F_SM,
+		    loc_option_name(field, i), i == hi ? C_TEXT : C_HDR);
+		if (i == sel)
+			ptext(s, x + w - 34, y + 4 + i * 34 + 7, F_SMB, "✓",
+			    C_RED);
+		hot_add(x, y + 4 + i * 34, w, 34, HID_DD0 + i);
+	}
+}
+
+void screen_location(surface *s, const locstate *st, int focus)
+{
+	static const int fx[4] = { 48, 328, 48, 328 };
+	static const int fy[4] = { 156, 156, 224, 224 };
+	static const char *fl[4] = {
+		"Location", "Time zone", "Language", "Keymap" };
+	const int fsel[4] = { st->country, st->tz, st->lang, st->kmap };
+	const int fauto[4] = { 0, st->tz_auto, st->lang_auto, st->kmap_auto };
+	char val[64];
 	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
+	int i, f;
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Location", 2);
 
@@ -411,26 +575,29 @@ void screen_location(surface *s, int focus)
 	    "Pick your location — the rest is guessed. Fix anything wrong.",
 	    C_SEC);
 
-	field(s, cx + 48, cy + 156, 264, "Location", "Czechia ▾",
-	    focus == 0, HID_FLD0);
-	field(s, cx + 328, cy + 156, 264, "Time zone (auto)",
-	    "Europe/Prague ▾", focus == 1, HID_FLD1);
-	field(s, cx + 48, cy + 224, 264, "Language (auto)", "Čeština ▾",
-	    focus == 2, HID_FLD2);
-	field(s, cx + 328, cy + 224, 264, "Keymap (auto)", "Czech (QWERTZ) ▾",
-	    focus == 3, HID_FLD3);
+	for (i = 0; i < 4; i++) {
+		f = ui_item(cx + fx[i], cy + fy[i], 264, 56, HID_FLD0 + i);
+		snprintf(val, sizeof(val), "%s ▾",
+		    loc_option_name(i, fsel[i]));
+		field(s, cx + fx[i], cy + fy[i], 264, fl[i],
+		    fauto[i] ? "auto" : NULL, val, f && st->open < 0);
+	}
 
 	rrect(s, cx + 48, cy + 296, 544, 46, 8, C_CARD);
 	rrect_line(s, cx + 48, cy + 296, 544, 46, 8, 1, C_BORDER);
 	ptext(s, cx + 66, cy + 309, F_SM, "Current time", C_SEC);
-	ptext(s, cx + 592 - 18 - ptext_w(F_SM, "Tue 2026-07-07 14:32 CEST"),
-	    cy + 309, F_SM, "Tue 2026-07-07 14:32 CEST", C_TEXT);
+	ptext(s, cx + 592 - 18 - ptext_w(F_SM, st->clock),
+	    cy + 309, F_SM, st->clock, C_TEXT);
 
 	footer(s, cx, cy + 386, "Continue →");
+
+	if (st->open >= 0 && st->open < 4)
+		dropdown(s, cx + fx[st->open], cy + fy[st->open] + 60, 264,
+		    st->open, fsel[st->open], st->open_idx);
 }
 
 void screen_hardware(surface *s, const hwitem *it, int n,
-    const int *checked, int focus)
+    const int *checked, int focus, const char *autoline)
 {
 	static const uint32_t badge_bg[4] =
 	    { 0xe6ede2, 0xe6ede2, 0xf8ecd9, 0xf1efe8 };
@@ -438,43 +605,65 @@ void screen_hardware(surface *s, const hwitem *it, int n,
 	    { 0x3c5a2e, 0x3c5a2e, 0x7a5210, 0x6e6a62 };
 	static const char *badge_tx[4] =
 	    { "loaded", "on media", "download", "no driver" };
+	char action[64];
 	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
-	int i, y, bw;
+	int i, y, bw, f, sel, nsel = 0;
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Hardware", 3);
 
 	ptext(s, cx + 48, cy + 60, F_LG, "Hardware drivers", C_TEXT);
 	ptext(s, cx + 48, cy + 108, F_SM,
-	    "Optional drivers found for your hardware. Nothing is written "
-	    "to disk yet.", C_SEC);
+	    n > 0 ? "Optional drivers found for your hardware. Nothing is "
+	    "written to disk yet." :
+	    "Your hardware needs no extra drivers.", C_SEC);
 
 	y = cy + 146;
+
+	if (n == 0) {
+		/* good news path: everything attached automatically */
+		rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
+		rrect_line(s, cx + 48, y, 544, 64, 8, 1, C_BORDER);
+		ptext(s, cx + 68, y + 10, F_MD, "✓", 0x3c5a2e);
+		ptext(s, cx + 96, y + 8, F_SMB,
+		    "All devices have drivers", C_TEXT);
+		ptext(s, cx + 96, y + 32, F_SM,
+		    "identified automatically, drivers already loaded",
+		    C_SEC);
+		y += 72;
+	}
+
 	for (i = 0; i < n && i < 4; i++) {
-		if (focus == i && (it[i].status == 1 || it[i].status == 2)) {
-			rrect_a(s, cx + 50, y + 3, 544, 64, 8, 0x3c3228, 30);
+		sel = (it[i].status == 1 || it[i].status == 2);
+		f = sel ? ui_item(cx + 48, y, 544, 64, HID_HW0 + i) : 0;
+		if (f) {
+			soft_shadow(s, cx + 48, y, 544, 64, 8);
 			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
 			rrect_line(s, cx + 48, y, 544, 64, 8, 2, C_RED);
 		} else {
 			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
-			rrect_line(s, cx + 48, y, 544, 64, 8, 1, C_BORDER);
+			rrect_line(s, cx + 48, y, 544, 64, 8, 1,
+			    it[i].status == 3 ? C_SEG : C_BORDER);
 		}
-		if (it[i].status == 1 || it[i].status == 2) {
+		if (sel) {
 			if (checked[i]) {
 				rrect(s, cx + 68, y + 14, 16, 16, 3, C_RED);
 				ptext(s, cx + 70, y + 12, F_SM, "✓", 0xffffff);
+				nsel++;
 			} else {
 				rrect_line(s, cx + 68, y + 14, 16, 16, 3, 2,
 				    0xc5c1b8);
 			}
-			hot_add(cx + 48, y, 544, 64, HID_HW0 + i);
 		} else if (it[i].status == 0) {
 			ptext(s, cx + 68, y + 10, F_SM, "✓", 0x3c5a2e);
+		} else if (it[i].status == 3) {
+			ptext(s, cx + 68, y + 10, F_SM, "!", 0x7a5210);
 		}
-		ptext(s, cx + 96, y + 8, F_SMB, it[i].name, C_TEXT);
+		ptext(s, cx + 96, y + 8, F_SMB, it[i].name,
+		    it[i].status == 3 ? C_HDR : C_TEXT);
 		ptext(s, cx + 96, y + 32, F_SM, it[i].detail, C_SEC);
 		bw = ptext_w(F_SM, badge_tx[it[i].status]) + 18;
 		rrect(s, cx + 592 - 16 - bw, y + 12, bw, 24, 4,
@@ -484,7 +673,20 @@ void screen_hardware(surface *s, const hwitem *it, int n,
 		y += 72;
 	}
 
-	footer(s, cx, y + 16, "Continue →");
+	if (autoline != NULL && *autoline != '\0') {
+		ptext(s, cx + 68, y + 6, F_SM, "✓", 0x3c5a2e);
+		ptext(s, cx + 96, y + 6, F_SM, autoline, C_SEC);
+		y += 40;
+	}
+
+	/* the primary button states the plan */
+	if (nsel > 0)
+		snprintf(action, sizeof(action),
+		    nsel == 1 ? "Load %d driver and continue →" :
+		    "Load %d drivers and continue →", nsel);
+	else
+		snprintf(action, sizeof(action), "Continue →");
+	footer(s, cx, y + 16, action);
 }
 
 void screen_disk(surface *s, int sel, int focus, int encrypt)
@@ -495,11 +697,11 @@ void screen_disk(surface *s, int sel, int focus, int encrypt)
 		"Manual partitioning",
 	};
 	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
-	int i, y, h, bx0, bx1;
+	int i, y, h, bx0, bx1, f, fe;
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Disk", 5);
 
@@ -511,15 +713,15 @@ void screen_disk(surface *s, int sel, int focus, int encrypt)
 	y = cy + 146;
 	for (i = 0; i < 3; i++) {
 		h = (i == 0 && sel == 0) ? 150 : 56;
-		if (focus == i) {
-			rrect_a(s, cx + 50, y + 3, 544, h, 8, 0x3c3228, 30);
+		f = ui_item(cx + 48, y, 544, 56, HID_OPT0 + i);
+		if (f) {
+			soft_shadow(s, cx + 48, y, 544, h, 8);
 			rrect(s, cx + 48, y, 544, h, 8, C_CARD);
 			rrect_line(s, cx + 48, y, 544, h, 8, 2, C_RED);
 		} else {
 			rrect(s, cx + 48, y, 544, h, 8, C_CARD);
 			rrect_line(s, cx + 48, y, 544, h, 8, 1, C_BORDER);
 		}
-		hot_add(cx + 48, y, 544, 56, HID_OPT0 + i);
 		if (sel == i)
 			ring(s, cx + 76, y + 27, 8, 5, C_RED);
 		else
@@ -533,17 +735,17 @@ void screen_disk(surface *s, int sel, int focus, int encrypt)
 			rect(s, bx0 + 108, y + 52, bx1 - bx0 - 108, 14, 0x7d9a6d);
 			ptext(s, bx0, y + 72, F_SM,
 			    "efi 260 MB · swap 8 GB · zroot 230 GB", C_MUT);
+			fe = ui_item(bx0, y + 96, 240, 30, HID_ENC);
 			if (encrypt) {
 				rrect(s, bx0, y + 104, 16, 16, 3, C_RED);
 				ptext(s, bx0 + 2, y + 102, F_SM, "✓", 0xffffff);
 			} else {
 				rrect_line(s, bx0, y + 104, 16, 16, 3, 2,
-				    focus == 3 ? C_RED : 0xc5c1b8);
+				    fe ? C_RED : 0xc5c1b8);
 			}
 			ptext(s, bx0 + 26, y + 102, F_SM,
 			    "Encrypt disk (GELI)",
-			    focus == 3 ? C_TEXT : C_HDR);
-			hot_add(bx0, y + 96, 240, 30, HID_ENC);
+			    fe ? C_TEXT : C_HDR);
 		}
 		y += h + 12;
 	}
@@ -556,10 +758,11 @@ void screen_accounts(surface *s, const char *host, const char *pw, int focus)
 	char masked[48];
 	size_t i, n;
 	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
+	int f;
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Accounts", 8);
 
@@ -569,9 +772,10 @@ void screen_accounts(surface *s, const char *host, const char *pw, int focus)
 	    "Type into the focused field. Root is the only account the "
 	    "system needs.", C_SEC);
 
-	field(s, cx + 48, cy + 156, 544, "Hostname",
-	    *host ? host : " ", focus == 0, HID_FLD0);
-	if (focus == 0)
+	f = ui_item(cx + 48, cy + 156, 544, 56, HID_FLD0);
+	field(s, cx + 48, cy + 156, 544, "Hostname", NULL,
+	    *host ? host : " ", f);
+	if (f)
 		rect(s, cx + 48 + 16 + ptext_w(F_SM, host) + 2, cy + 156 + 28,
 		    2, 18, C_RED);
 
@@ -580,9 +784,10 @@ void screen_accounts(surface *s, const char *host, const char *pw, int focus)
 	for (i = 0; i < n; i++)
 		memcpy(masked + i * 3, "\xe2\x80\xa2", 3);
 	masked[n * 3] = 0;
-	field(s, cx + 48, cy + 224, 264, "Root password",
-	    n ? masked : " ", focus == 1, HID_FLD1);
-	if (focus == 1)
+	f = ui_item(cx + 48, cy + 224, 264, 56, HID_FLD1);
+	field(s, cx + 48, cy + 224, 264, "Root password", NULL,
+	    n ? masked : " ", f);
+	if (f)
 		rect(s, cx + 48 + 16 + ptext_w(F_SM, masked) + 2, cy + 224 + 28,
 		    2, 18, C_RED);
 
@@ -593,7 +798,8 @@ void screen_accounts(surface *s, const char *host, const char *pw, int focus)
 	footer(s, cx, cy + 386, "Continue →");
 }
 
-void screen_summary(surface *s, int disk_sel, int enc, const char *host)
+void screen_summary(surface *s, int disk_sel, int enc, const char *host,
+    int focus)
 {
 	static const char *disks[3] = {
 		"ada0 — ZFS on root", "ada0 — UFS", "ada0 — manual layout" };
@@ -603,7 +809,7 @@ void screen_summary(surface *s, int disk_sel, int enc, const char *host)
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(focus);
 	fill(s, C_CANVAS);
 	header(s, "Summary", 9);
 
@@ -643,7 +849,7 @@ void screen_done(surface *s, const char *path)
 
 	if (cx < 0) cx = 0;
 	if (cy < 0) cy = 0;
-	hot_reset();
+	ui_reset(0);
 	fill(s, C_CANVAS);
 	header(s, "Done", 9);
 

@@ -72,13 +72,32 @@ int main(int argc, char **argv)
 		    "no driver matched");
 		hw[2].status = 3;
 
-		screen_welcome(&s, 0);  save(&s, "shot-welcome.bmp");
-		screen_location(&s, 0); save(&s, "shot-location.bmp");
-		screen_hardware(&s, hw, 3, chk, 0); save(&s, "shot-hardware.bmp");
+		static locstate loc;
+		loc.country = 0;
+		loc_country_defaults(0, &loc.tz, &loc.lang, &loc.kmap);
+		loc.tz_auto = loc.lang_auto = loc.kmap_auto = 1;
+		loc.open = -1;
+		snprintf(loc.clock, sizeof(loc.clock),
+		    "Tue 2026-07-07 14:32:05 CEST");
+
+		screen_welcome(&s, 0, 0);  save(&s, "shot-welcome.bmp");
+		screen_location(&s, &loc, 0); save(&s, "shot-location.bmp");
+		loc.open = 0; loc.open_idx = 2;
+		screen_location(&s, &loc, 0); save(&s, "shot-location-dd.bmp");
+		loc.open = -1;
+		screen_hardware(&s, hw, 3, chk, 0,
+		    "Already driving your hardware: em (network), "
+		    "snd_hda (audio)");
+		save(&s, "shot-hardware.bmp");
+		screen_hardware(&s, NULL, 0, chk, 0,
+		    "Identified automatically, drivers loaded: vtnet "
+		    "(network), vtblk (storage), virtio_gpu (display)");
+		save(&s, "shot-hardware-ok.bmp");
 		screen_disk(&s, 0, 0, 1); save(&s, "shot-disk.bmp");
 		screen_accounts(&s, "knezour-nb", "tajneheslo", 1);
 		save(&s, "shot-accounts.bmp");
-		screen_summary(&s, 0, 1, "knezour-nb"); save(&s, "shot-summary.bmp");
+		screen_summary(&s, 0, 1, "knezour-nb", 0);
+		save(&s, "shot-summary.bmp");
 		screen_done(&s, "/tmp/installerconfig"); save(&s, "shot-done.bmp");
 	}
 	return 0;

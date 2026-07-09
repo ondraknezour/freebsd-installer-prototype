@@ -25,21 +25,23 @@ milestone within stage 1:
 
 ## M1 — Reported bugs + interaction framework
 
-- [ ] Focus model: Tab cycles through ALL interactive elements including
-      Back / Continue / skip links (currently buttons are not in the ring)
-- [ ] Hardware screen empty on arm64 VM: probe finds no unattached PCI
-      display/network → must show the "all devices have drivers" good-news
-      path (spec 03) and list attached devices ("identified automatically:
-      vtnet, ...") instead of a blank body
-- [ ] Location screen: fields are focusable but not editable — needs a
-      working dropdown/selector widget (country, tz, language, keymap)
-- [ ] Primary button shadow: replace current hard offset with the spec's
-      precomputed 1D blur kernel (soft shadow on exactly two surfaces:
-      selected card + primary button)
+- [x] Focus model: Tab cycles through ALL interactive elements including
+      Back / Continue / skip links (unified ui_item ring, draw order =
+      Tab order; mouse clicks move focus; default never lands on Back)
+- [x] Hardware screen empty on arm64 VM: good-news card + "identified
+      automatically, drivers loaded: vtnet (network), ..." line built
+      from attached pciconf devices of everyday classes
+- [x] Location screen: working inline dropdown selectors (country →
+      prefills tz/language/keymap with "auto" badges; override pins the
+      value and clears the badge); live clock, updates once a second
+- [x] Primary button shadow: layered soft shadow (6 expanding rrects,
+      accumulating alpha) on primary button + focused card only
 - [ ] Widget kit per design language: radio, checkbox, dropdown, text
-      field with cursor, badge (auto/info/ok), accordion with count,
-      progress strip (9 segments), proportional bar, card w/ selection
-      accent, verbatim-action primary button
+      field with cursor, badge — DONE; still missing: accordion with
+      count, proportional partition bar as reusable widget, eye toggle
+- [ ] Hardware screen: plural-correct status sentences via i18n API
+      (currently English hardcoded); "Skip, use safe defaults" footer
+      variant; text wrapping for long autolines
 - [ ] Layout contract everywhere: 22px title + one-line explainer, 48px
       gutters, Back bottom-left, primary bottom-right, skip as plain text
 

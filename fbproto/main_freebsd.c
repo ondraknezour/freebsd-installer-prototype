@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "render.h"
@@ -47,12 +48,14 @@ static volatile sig_atomic_t want_redraw, want_exit, vt_away;
 
 /* installer state */
 static int sc = SC_WELCOME;
-static int pressed, lfoc, hfoc, dfoc, afoc;
+static int focus;                       /* ring index on current screen */
 static int dsel = 0, denc = 1;
 static char hostname[32] = "freebsd";
 static char rootpw[32] = "";
 static hwitem hw[4];
 static int hwn, hwchk[4];
+static char hwauto[192];                /* "already driving: ..." line */
+static locstate loc;
 static int fbw, fbh, fbstride, fbbpp;
 static int mx, my, mbtn;
 static int mouse_psize = 8;
@@ -162,15 +165,31 @@ draw_cursor(void)
 }
 
 /* ------------- hardware probe ------------- */
+static const char *
+pci_class_word(unsigned cls)
+{
+	switch (cls) {
+	case 0x01: return "storage";
+	case 0x02: return "network";
+	case 0x03: return "display";
+	case 0x04: return "audio";
+	default:   return NULL;
+	}
+}
+
 static void
 probe_hw(void)
 {
 	FILE *p;
 	char line[256], *at;
+	char drv[32];
+	const char *word;
 	unsigned cls = 0, chip = 0, vend, dev;
 	int attached;
+	size_t alen = 0, i;
 
 	hwn = 0;
+	hwauto[0] = '\0';
 	p = popen("pciconf -l 2>/dev/null", "r");
 	if (p == NULL)
 		return;
@@ -182,6 +201,27 @@ probe_hw(void)
 		vend = chip & 0xffff;
 		dev = chip >> 16;
 		attached = strncmp(line, "none", 4) != 0;
+
+		/* attached devices of everyday classes feed the good-news
+		 * line: "driver (class), ..." with unit digits stripped */
+		word = pci_class_word(cls);
+		if (attached && word != NULL) {
+			for (i = 0; i < sizeof(drv) - 1 && line[i] != '\0' &&
+			    line[i] != '@'; i++)
+				drv[i] = line[i];
+			drv[i] = '\0';
+			while (i > 0 && drv[i - 1] >= '0' && drv[i - 1] <= '9')
+				drv[--i] = '\0';
+			if (alen == 0)
+				alen = (size_t)snprintf(hwauto, sizeof(hwauto),
+				    "Identified automatically, drivers "
+				    "loaded: %s (%s)", drv, word);
+			else if (strstr(hwauto, drv) == NULL &&
+			    alen < sizeof(hwauto) - 1)
+				alen += (size_t)snprintf(hwauto + alen,
+				    sizeof(hwauto) - alen, ", %s (%s)",
+				    drv, word);
+		}
 
 		if (cls == 0x03 && !attached) {         /* display, no driver */
 			if (vend == 0x8086) {
@@ -221,14 +261,8 @@ probe_hw(void)
 		}
 	}
 	pclose(p);
-
-	if (hwn == 0) {                 /* nothing missing: report the good news */
-		snprintf(hw[0].name, sizeof(hw[0].name),
-		    "All devices have drivers");
-		snprintf(hw[0].detail, sizeof(hw[0].detail),
-		    "identified automatically, drivers already loaded (devmatch)");
-		hw[0].status = 0; hwchk[0] = 0; hwn = 1;
-	}
+	/* hwn == 0 is fine: the screen renders the good-news card and
+	 * hwauto carries the list of already-driven devices */
 }
 
 /* ------------- config export ------------- */
@@ -256,7 +290,7 @@ export_config(void)
 	fprintf(f, "sysrc sshd_enable=YES ntpd_enable=YES\n");
 	if (rootpw[0] != '\0')
 		fprintf(f, "echo '%s' | pw usermod root -h 0\n", rootpw);
-	fprintf(f, "tzsetup Europe/Prague\n");
+	fprintf(f, "tzsetup %s\n", loc_option_name(1, loc.tz));
 	fclose(f);
 	return 0;
 }
@@ -304,15 +338,29 @@ acquire_free_vt(void)
 
 /* ------------- drawing + actions ------------- */
 static void
+update_clock(void)
+{
+	time_t t = time(NULL);
+	struct tm tmv;
+
+	localtime_r(&t, &tmv);
+	strftime(loc.clock, sizeof(loc.clock), "%a %Y-%m-%d %H:%M:%S %Z",
+	    &tmv);
+}
+
+static void
 draw(void)
 {
 	switch (sc) {
-	case SC_WELCOME: screen_welcome(&scr, pressed); break;
-	case SC_LOC:     screen_location(&scr, lfoc); break;
-	case SC_HW:      screen_hardware(&scr, hw, hwn, hwchk, hfoc); break;
-	case SC_DISK:    screen_disk(&scr, dsel, dfoc, denc); break;
-	case SC_ACCT:    screen_accounts(&scr, hostname, rootpw, afoc); break;
-	case SC_SUM:     screen_summary(&scr, dsel, denc, hostname); break;
+	case SC_WELCOME: screen_welcome(&scr, 0, focus); break;
+	case SC_LOC:     update_clock();
+	                 screen_location(&scr, &loc, focus); break;
+	case SC_HW:      screen_hardware(&scr, hw, hwn, hwchk, focus,
+	                     hwauto); break;
+	case SC_DISK:    screen_disk(&scr, dsel, focus, denc); break;
+	case SC_ACCT:    screen_accounts(&scr, hostname, rootpw, focus); break;
+	case SC_SUM:     screen_summary(&scr, dsel, denc, hostname, focus);
+	                 break;
 	case SC_DONE:    screen_done(&scr, CFG_PATH); break;
 	}
 	want_redraw = 1;
@@ -331,76 +379,102 @@ go(int dir)
 	} else if (dir < 0 && sc == SC_DONE) {
 		sc = SC_SUM;
 	}
+	focus = 0;
+	loc.open = -1;
 	draw();
+	/* never land the default focus on Back */
+	if (ui_focused_id() == HID_BACK && ui_count() > 1) {
+		focus = (focus + 1) % ui_count();
+		draw();
+	}
 }
 
 static void
 focus_move(int d)
 {
-	switch (sc) {
-	case SC_LOC:  lfoc = (lfoc + 4 + d) % 4; break;
-	case SC_HW:   hfoc = (hfoc + hwn + d) % (hwn > 0 ? hwn : 1); break;
-	case SC_DISK: dfoc = (dfoc + 4 + d) % 4; break;
-	case SC_ACCT: afoc = (afoc + 2 + d) % 2; break;
-	}
+	int n = ui_count();
+
+	if (n > 0)
+		focus = (focus + n + d) % n;
 	draw();
 }
 
+/* apply a dropdown selection on the location screen */
 static void
-activate(void)
+loc_select(int fld, int idx)
 {
-	switch (sc) {
-	case SC_HW:
-		if (hw[hfoc].status == 1 || hw[hfoc].status == 2)
-			hwchk[hfoc] = !hwchk[hfoc];
+	int tz, lg, km;
+
+	if (idx < 0 || idx >= loc_option_count(fld))
+		return;
+	switch (fld) {
+	case 0:
+		loc.country = idx;
+		loc_country_defaults(idx, &tz, &lg, &km);
+		if (loc.tz_auto)   loc.tz = tz;
+		if (loc.lang_auto) loc.lang = lg;
+		if (loc.kmap_auto) loc.kmap = km;
 		break;
-	case SC_DISK:
-		if (dfoc < 3)
-			dsel = dfoc;
-		else
-			denc = !denc;
-		break;
-	case SC_WELCOME:
-		pressed = !pressed;
-		break;
+	case 1: loc.tz = idx;   loc.tz_auto = 0;   break;
+	case 2: loc.lang = idx; loc.lang_auto = 0; break;
+	case 3: loc.kmap = idx; loc.kmap_auto = 0; break;
 	}
-	draw();
+	loc.open = -1;
 }
 
+/* activate an element by id — shared by mouse clicks and Enter/Space */
 static void
-click(int id)
+ui_activate(int id)
 {
-	if (id == HID_CONT)   { go(1); return; }
-	if (id == HID_BACK)   { go(-1); return; }
+	int ix;
+
+	if (id == HID_NONE)
+		return;
+	if (id == HID_CONT) { go(1); return; }
+	if (id == HID_BACK) { go(-1); return; }
+
+	ix = ui_index_of(id);
+	if (ix >= 0)
+		focus = ix;
+
 	switch (sc) {
 	case SC_LOC:
-		if (id >= HID_FLD0 && id <= HID_FLD3)
-			{ lfoc = id - HID_FLD0; draw(); }
+		if (loc.open >= 0 && id >= HID_DD0 && id <= HID_DD7) {
+			loc_select(loc.open, id - HID_DD0);
+		} else if (id >= HID_FLD0 && id <= HID_FLD3) {
+			loc.open = id - HID_FLD0;
+			loc.open_idx = loc.open == 0 ? loc.country :
+			    loc.open == 1 ? loc.tz :
+			    loc.open == 2 ? loc.lang : loc.kmap;
+		}
 		break;
 	case SC_HW:
-		if (id >= HID_HW0 && id <= HID_HW3)
-			{ hfoc = id - HID_HW0; activate(); }
+		if (id >= HID_HW0 && id <= HID_HW3 &&
+		    (hw[id - HID_HW0].status == 1 ||
+		     hw[id - HID_HW0].status == 2))
+			hwchk[id - HID_HW0] = !hwchk[id - HID_HW0];
 		break;
 	case SC_DISK:
 		if (id >= HID_OPT0 && id <= HID_OPT2)
-			{ dfoc = id - HID_OPT0; dsel = dfoc; draw(); }
+			dsel = id - HID_OPT0;
 		else if (id == HID_ENC)
-			{ denc = !denc; draw(); }
-		break;
-	case SC_ACCT:
-		if (id == HID_FLD0 || id == HID_FLD1)
-			{ afoc = id - HID_FLD0; draw(); }
+			denc = !denc;
 		break;
 	}
+	draw();
 }
 
 static void
 edit_key(char c)
 {
-	char *buf = afoc == 0 ? hostname : rootpw;
-	size_t n = strlen(buf), max = afoc == 0 ?
-	    sizeof(hostname) - 1 : sizeof(rootpw) - 1;
+	int id = ui_focused_id();
+	char *buf;
+	size_t n, max;
 
+	if (id == HID_FLD0)      { buf = hostname; max = sizeof(hostname) - 1; }
+	else if (id == HID_FLD1) { buf = rootpw;   max = sizeof(rootpw) - 1; }
+	else return;
+	n = strlen(buf);
 	if (c == 8 || c == 127) {
 		if (n > 0)
 			buf[n - 1] = '\0';
@@ -415,20 +489,35 @@ edit_key(char c)
 static void
 handle_key(char c)
 {
+	int id, n;
+
 	if (c == 27) {
 		char c2 = 0;
 
-		if (read(tty, &c2, 1) != 1) {   /* bare Esc = back / quit */
-			if (sc == SC_WELCOME)
+		if (read(tty, &c2, 1) != 1) {   /* bare Esc */
+			if (sc == SC_LOC && loc.open >= 0) {
+				loc.open = -1;
+				draw();
+			} else if (sc == SC_WELCOME) {
 				want_exit = 1;
-			else
+			} else {
 				go(-1);
+			}
 			return;
 		}
 		if (c2 == '[' || c2 == 'O') {
 			while (read(tty, &c2, 1) == 1 &&
 			    !(c2 >= 0x40 && c2 <= 0x7e))
 				;
+			if (sc == SC_LOC && loc.open >= 0) {
+				n = loc_option_count(loc.open);
+				if (c2 == 'B' || c2 == 'C')
+					loc.open_idx = (loc.open_idx + 1) % n;
+				else if (c2 == 'A' || c2 == 'D')
+					loc.open_idx = (loc.open_idx + n - 1) % n;
+				draw();
+				return;
+			}
 			if (c2 == 'B' || c2 == 'C')
 				focus_move(1);
 			else if (c2 == 'A' || c2 == 'D')
@@ -446,13 +535,34 @@ handle_key(char c)
 		want_exit = 1;
 		break;
 	case '\t':
+		if (sc == SC_LOC && loc.open >= 0)
+			break;                  /* list nav owns the keys */
 		focus_move(1);
 		break;
 	case ' ':
-		activate();
+		if (sc == SC_LOC && loc.open >= 0) {
+			loc_select(loc.open, loc.open_idx);
+			draw();
+			break;
+		}
+		ui_activate(ui_focused_id());
 		break;
 	case '\r': case '\n':
-		go(1);
+		if (sc == SC_LOC && loc.open >= 0) {
+			loc_select(loc.open, loc.open_idx);
+			draw();
+			break;
+		}
+		id = ui_focused_id();
+		if (id == HID_BACK) {
+			go(-1);
+		} else if (sc == SC_LOC && id >= HID_FLD0 && id <= HID_FLD3) {
+			ui_activate(id);        /* open the dropdown */
+		} else if (id == HID_LIVE || id == HID_RESCUE) {
+			ui_activate(id);
+		} else {
+			go(1);                  /* default action */
+		}
 		break;
 	case 'b': case 8: case 127:
 		go(-1);
@@ -508,7 +618,7 @@ handle_mouse_evdev(void)
 	if (clicked) {
 		id = hot_hit(mx, my);
 		if (id != HID_NONE)
-			click(id);
+			ui_activate(id);
 	}
 	if (moved || clicked)
 		want_redraw = 1;
@@ -551,7 +661,7 @@ handle_mouse(void)
 		if (btn && !mbtn) {
 			id = hot_hit(mx, my);
 			if (id != HID_NONE)
-				click(id);
+				ui_activate(id);
 		}
 		mbtn = btn;
 		moved = 1;
@@ -750,6 +860,11 @@ main(int argc, char **argv)
 	mx = fbw / 2; my = fbh / 2;
 
 	probe_hw();
+	loc.country = 0;
+	loc_country_defaults(0, &loc.tz, &loc.lang, &loc.kmap);
+	loc.tz_auto = loc.lang_auto = loc.kmap_auto = 1;
+	loc.open = -1;
+	update_clock();
 	render_console_info(vtnum, 2);
 	{
 		struct utsname un;
@@ -791,7 +906,15 @@ main(int argc, char **argv)
 	warm = 20;
 	draw();
 
+	{
+	time_t last_tick = time(NULL);
+
 	while (!want_exit) {
+		/* live clock on the location screen, once a second */
+		if (sc == SC_LOC && time(NULL) != last_tick) {
+			last_tick = time(NULL);
+			draw();
+		}
 		if (want_redraw || warm > 0) {
 			blit();
 			draw_cursor();
@@ -818,6 +941,7 @@ main(int argc, char **argv)
 			handle_key(c);
 		if (mfd >= 0 && FD_ISSET(mfd, &rfds))
 			handle_mouse();
+	}
 	}
 	return (0);
 }
