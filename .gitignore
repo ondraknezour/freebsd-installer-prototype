@@ -1,0 +1,11 @@
+# build artifacts
+fbproto/fbproto
+fbproto/test_bmp
+*.o
+*.core
+
+# generated test renders (BMP screenshots from test_bmp)
+fbproto/shot-*.bmp
+
+# macOS noise
+.DS_Store

@@ -1,0 +1,154 @@
+--- a/sys/dev/virtio/gpu/virtio_gpu.c
++++ b/sys/dev/virtio/gpu/virtio_gpu.c
+@@ -35,8 +35,10 @@
+ #include <sys/callout.h>
+ #include <sys/fbio.h>
+ #include <sys/kernel.h>
++#include <sys/lock.h>
+ #include <sys/malloc.h>
+ #include <sys/module.h>
++#include <sys/mutex.h>
+ #include <sys/sglist.h>
+
+ #include <machine/atomic.h>
+@@ -74,6 +76,14 @@
+ 	uint64_t		 vtgpu_next_fence;
+
+ 	bool			 vtgpu_have_fb_info;
++
++	/*
++	 * Serializes control-queue requests: with an mmap handed out the
++	 * flush callout runs concurrently with console rendering.
++	 */
++	struct mtx		 vtgpu_req_lock;
++	struct callout		 vtgpu_flush_callout;
++	bool			 vtgpu_mmap_flush;
+ };
+
+ static int	vtgpu_modevent(module_t, int, void *);
+@@ -96,6 +106,7 @@
+ 		    uint32_t, uint32_t, uint32_t);
+ static int	vtgpu_resource_flush(struct vtgpu_softc *, uint32_t, uint32_t,
+ 		    uint32_t, uint32_t);
++static void	vtgpu_flush_callout_fn(void *);
+
+ static vd_blank_t		vtgpu_fb_blank;
+ static vd_bitblt_text_t		vtgpu_fb_bitblt_text;
+@@ -103,6 +114,7 @@
+ static vd_drawrect_t		vtgpu_fb_drawrect;
+ static vd_setpixel_t		vtgpu_fb_setpixel;
+ static vd_bitblt_argb_t		vtgpu_fb_bitblt_argb;
++static vd_fb_mmap_t		vtgpu_fb_mmap;
+
+ static struct vt_driver vtgpu_fb_driver = {
+ 	.vd_name = "virtio_gpu",
+@@ -118,7 +130,7 @@
+ 	.vd_postswitch = vt_fb_postswitch,
+ 	.vd_priority = VD_PRIORITY_GENERIC+10,
+ 	.vd_fb_ioctl = vt_fb_ioctl,
+-	.vd_fb_mmap = NULL,	/* No mmap as we need to signal the host */
++	.vd_fb_mmap = vtgpu_fb_mmap,
+ 	.vd_suspend = vt_fb_suspend,
+ 	.vd_resume = vt_fb_resume,
+ };
+@@ -226,6 +238,56 @@
+ 	vtgpu_resource_flush(sc, x, y, 1, 1);
+ }
+
++/*
++ * Userland framebuffer access (Xorg scfb, console graphics programs).
++ *
++ * The backing store is ordinary wired guest memory, so handing its pages
++ * to userland is safe; the host just never notices writes made through
++ * the mapping. Compensate by pushing the whole resource to the host from
++ * a periodic callout while a mapping exists. ~10 Hz is imperceptible for
++ * console applications and costs one guest-to-host framebuffer copy per
++ * tick, only while graphics are in use.
++ */
++static int
++vtgpu_fb_mmap(struct vt_device *vd, vm_ooffset_t offset, vm_paddr_t *paddr,
++    int prot, vm_memattr_t *memattr)
++{
++	struct vtgpu_softc *sc;
++	struct fb_info *info;
++
++	info = vd->vd_softc;
++	sc = (struct vtgpu_softc *)info;
++
++	if (info->fb_size == 0 || offset >= info->fb_size)
++		return (EINVAL);
++
++	*paddr = info->fb_pbase + offset;
++
++	if (!sc->vtgpu_mmap_flush) {
++		sc->vtgpu_mmap_flush = true;
++		callout_reset(&sc->vtgpu_flush_callout, hz / 10,
++		    vtgpu_flush_callout_fn, sc);
++	}
++
++	return (0);
++}
++
++static void
++vtgpu_flush_callout_fn(void *arg)
++{
++	struct vtgpu_softc *sc;
++
++	sc = arg;
++
++	vtgpu_transfer_to_host_2d(sc, 0, 0, sc->vtgpu_fb_info.fb_width,
++	    sc->vtgpu_fb_info.fb_height);
++	vtgpu_resource_flush(sc, 0, 0, sc->vtgpu_fb_info.fb_width,
++	    sc->vtgpu_fb_info.fb_height);
++
++	callout_reset(&sc->vtgpu_flush_callout, hz / 10,
++	    vtgpu_flush_callout_fn, sc);
++}
++
+ static struct virtio_feature_desc vtgpu_feature_desc[] = {
+ 	{ VIRTIO_GPU_F_VIRGL,		"VirGL"		},
+ 	{ VIRTIO_GPU_F_EDID,		"EDID"		},
+@@ -293,6 +355,8 @@
+ 	sc->vtgpu_have_fb_info = false;
+ 	sc->vtgpu_dev = dev;
+ 	sc->vtgpu_next_fence = 1;
++	mtx_init(&sc->vtgpu_req_lock, "vtgpu req", NULL, MTX_DEF);
++	callout_init(&sc->vtgpu_flush_callout, 1);
+ 	virtio_set_feature_desc(dev, vtgpu_feature_desc);
+
+ 	error = vtgpu_setup_features(sc);
+@@ -367,6 +431,7 @@
+ 	struct vtgpu_softc *sc;
+
+ 	sc = device_get_softc(dev);
++	callout_drain(&sc->vtgpu_flush_callout);
+ 	if (sc->vtgpu_have_fb_info)
+ 		vt_deallocate(&vtgpu_fb_driver, &sc->vtgpu_fb_info);
+ 	if (sc->vtgpu_fb_info.fb_vbase != 0) {
+@@ -377,6 +442,8 @@
+
+ 	/* TODO: Tell the host we are detaching */
+
++	mtx_destroy(&sc->vtgpu_req_lock);
++
+ 	return (0);
+ }
+
+@@ -479,14 +546,17 @@
+ 		    error);
+ 		return (error);
+ 	}
++	mtx_lock(&sc->vtgpu_req_lock);
+ 	error = virtqueue_enqueue(sc->vtgpu_ctrl_vq, resp, &sg, rcount, 1);
+ 	if (error != 0) {
++		mtx_unlock(&sc->vtgpu_req_lock);
+ 		device_printf(sc->vtgpu_dev, "Enqueue failed: %d\n", error);
+ 		return (error);
+ 	}
+
+ 	virtqueue_notify(sc->vtgpu_ctrl_vq);
+ 	virtqueue_poll(sc->vtgpu_ctrl_vq, NULL);
++	mtx_unlock(&sc->vtgpu_req_lock);
+
+ 	return (0);
+ }

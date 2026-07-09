@@ -1,0 +1,85 @@
+/*
+ * test_bmp.c — host-side harness: renders all prototype screens to BMPs.
+ * cc -O2 -o test_bmp test_bmp.c render.c && ./test_bmp 1280 800
+ * BSD-2-Clause.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include "render.h"
+
+static void w32f(FILE *f, uint32_t v)
+{
+	fputc(v & 0xff, f); fputc(v >> 8 & 0xff, f);
+	fputc(v >> 16 & 0xff, f); fputc(v >> 24 & 0xff, f);
+}
+static void w16f(FILE *f, uint16_t v)
+{
+	fputc(v & 0xff, f); fputc(v >> 8 & 0xff, f);
+}
+static void save(surface *s, const char *out)
+{
+	FILE *f = fopen(out, "wb");
+	int x, y, pad = (4 - (s->w * 3) % 4) % 4;
+	uint32_t px;
+
+	if (f == NULL) exit(1);
+	fputc('B', f); fputc('M', f);
+	w32f(f, 54 + (uint32_t)s->w * s->h * 3 + s->h * pad);
+	w32f(f, 0); w32f(f, 54);
+	w32f(f, 40); w32f(f, s->w); w32f(f, s->h); w16f(f, 1); w16f(f, 24);
+	w32f(f, 0); w32f(f, 0); w32f(f, 2835); w32f(f, 2835); w32f(f, 0); w32f(f, 0);
+	for (y = s->h - 1; y >= 0; y--) {
+		for (x = 0; x < s->w; x++) {
+			px = s->px[(size_t)y * s->stride + x];
+			fputc(px & 0xff, f); fputc(px >> 8 & 0xff, f);
+			fputc(px >> 16 & 0xff, f);
+		}
+		for (x = 0; x < pad; x++) fputc(0, f);
+	}
+	fclose(f);
+	fprintf(stderr, "wrote %s\n", out);
+}
+
+int main(int argc, char **argv)
+{
+	int w = argc > 1 ? atoi(argv[1]) : 1280;
+	int h = argc > 2 ? atoi(argv[2]) : 800;
+	surface s;
+
+	s.w = w; s.h = h; s.stride = w;
+	s.px = calloc((size_t)w * h, 4);
+	if (s.px == NULL) return 1;
+	{
+		static hwitem hw[3];
+		static int chk[3] = { 1, 1, 0 };
+
+		render_console_info(9, 2);
+		snprintf(hw[0].name, sizeof(hw[0].name),
+		    "Intel graphics (8086:5917)");
+		snprintf(hw[0].detail, sizeof(hw[0].detail),
+		    "i915kms — resolution switching, smooth rendering");
+		hw[0].status = 2;
+		snprintf(hw[1].name, sizeof(hw[1].name),
+		    "Network device (10ec:c821)");
+		snprintf(hw[1].detail, sizeof(hw[1].detail),
+		    "rtw88/rtw89 driver + firmware (fwget)");
+		hw[1].status = 1;
+		snprintf(hw[2].name, sizeof(hw[2].name),
+		    "Fingerprint reader (27c6:5395)");
+		snprintf(hw[2].detail, sizeof(hw[2].detail),
+		    "no driver matched");
+		hw[2].status = 3;
+
+		screen_welcome(&s, 0);  save(&s, "shot-welcome.bmp");
+		screen_location(&s, 0); save(&s, "shot-location.bmp");
+		screen_hardware(&s, hw, 3, chk, 0); save(&s, "shot-hardware.bmp");
+		screen_disk(&s, 0, 0, 1); save(&s, "shot-disk.bmp");
+		screen_accounts(&s, "knezour-nb", "tajneheslo", 1);
+		save(&s, "shot-accounts.bmp");
+		screen_summary(&s, 0, 1, "knezour-nb"); save(&s, "shot-summary.bmp");
+		screen_done(&s, "/tmp/installerconfig"); save(&s, "shot-done.bmp");
+	}
+	return 0;
+}

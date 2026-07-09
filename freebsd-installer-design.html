@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeBSD graphical installer — design study</title>
+<style>
+body{margin:0;background:#eceae4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ubuntu,sans-serif;color:#26221e;line-height:1.65}
+.doc{max-width:780px;margin:0 auto;padding:56px 24px 80px}
+h1{font-size:30px;font-weight:600;margin:0 0 4px}
+h2{font-size:21px;font-weight:600;margin:64px 0 12px;padding-top:24px;border-top:1px solid #d8d5cd}
+h3{font-size:16px;font-weight:600;margin:28px 0 8px}
+p{margin:0 0 14px;font-size:15px}
+.meta{color:#7a746a;font-size:14px;margin-bottom:28px}
+.lead{font-size:17px;color:#4a453e}
+.tic{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+code{font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;font-size:.88em;background:#e2dfd7;padding:1px 5px;border-radius:4px}
+figure{margin:26px 0 10px}
+figcaption{font-size:13px;color:#7a746a;text-align:center;margin-top:10px}
+.sw{display:inline-block;width:104px;margin:0 8px 12px 0;font-size:12px;vertical-align:top}
+.sw i{display:block;height:44px;border-radius:6px;border:1px solid #d8d5cd;margin-bottom:4px}
+.sw code{background:none;padding:0;color:#7a746a}
+
+.frame{width:640px;max-width:100%;margin:0 auto;background:#f7f6f2;border:1px solid #d8d5cd;border-radius:6px;overflow:hidden;position:relative;font-size:14px}
+.hd{display:flex;justify-content:space-between;align-items:center;padding:16px 32px;background:#fff;border-bottom:1px solid #e6e3db;position:relative}
+.hl{display:flex;align-items:center;gap:10px;color:#4a453e;font-size:14px}
+.stp{font-size:12px;color:#9a948a;text-align:right}
+.segs{display:flex;gap:3px;margin-top:5px;justify-content:flex-end}
+.segs b{width:12px;height:4px;border-radius:1px;background:#d8d5cd}
+.segs b.f{background:#a02c2c}
+.bd{padding:36px 48px 28px;position:relative}
+.t{font-size:22px;margin:0 0 6px;display:flex;align-items:center;gap:12px}
+.t .ti,.t .tic{font-size:22px;color:#a02c2c}
+.s{font-size:14px;color:#7a746a;margin:0 0 24px}
+.card{background:#fff;border:1px solid #e2dfd7;border-radius:8px}
+.sel{border:1.5px solid #a02c2c;box-shadow:0 2px 6px rgba(60,50,40,.1)}
+.ck{width:15px;height:15px;border-radius:3px;background:#a02c2c;color:#fff;font-size:11px;text-align:center;line-height:15px;flex:none;display:inline-block}
+.ck0{width:15px;height:15px;border-radius:3px;border:1.5px solid #c5c1b8;flex:none;display:inline-block;box-sizing:border-box}
+.rd{width:14px;height:14px;border-radius:50%;border:4.5px solid #a02c2c;background:#fff;display:inline-block;vertical-align:-2px;margin-right:7px;box-sizing:content-box}
+.rd0{width:14px;height:14px;border-radius:50%;border:2px solid #c5c1b8;background:#fff;display:inline-block;vertical-align:-2px;margin-right:7px;box-sizing:content-box}
+.bp{display:inline-block;padding:9px 28px;border-radius:8px;background:#a02c2c;color:#fff;font-size:14px;box-shadow:0 2px 5px rgba(120,30,30,.3)}
+.bs{display:inline-block;padding:9px 24px;border-radius:8px;border:1px solid #d8d5cd;background:#fff;color:#4a453e;font-size:14px}
+.ft{display:flex;justify-content:space-between;align-items:center;padding:12px 48px 28px}
+.mut{color:#9a948a}
+.badge{font-size:11px;padding:3px 8px;border-radius:4px;white-space:nowrap}
+.b-i{background:#f8ecd9;color:#7a5210}
+.b-ok{background:#e6ede2;color:#3c5a2e}
+.b-n{background:#f1efe8;color:#6e6a62}
+.b-mono{font-family:ui-monospace,Consolas,monospace}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.fld{background:#fff;border:1px solid #e2dfd7;border-radius:8px;padding:11px 16px}
+.lbl{font-size:11px;color:#9a948a;margin-bottom:2px}
+.ph{color:#b3ada2}
+.tile{background:#fff;border:1px solid #e2dfd7;border-radius:8px;padding:16px 14px;text-align:center}
+.lg{width:34px;height:34px;border-radius:6px;margin:0 auto;display:flex;align-items:center;justify-content:center;color:#fff}
+.tn{font-size:14px;color:#4a453e;margin-top:8px}
+.ts{font-size:11px;color:#9a948a}
+.hcard{padding:16px 20px;margin-bottom:12px;display:flex;gap:14px}
+.hcard>.ti,.hcard>.tic{font-size:22px;color:#a02c2c;margin-top:2px;flex:none}
+.hrow{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.hname{font-size:15px}
+.hdesc{font-size:13px;color:#7a746a}
+.wrow{padding:13px 18px;margin-bottom:8px;display:flex;align-items:center;gap:10px}
+.wname{font-size:14px;color:#4a453e;flex:1}
+.bars{display:inline-flex;gap:2px;align-items:flex-end}
+.bars span{width:3px}
+.b1{height:5px}.b2{height:8px}.b3{height:11px}.b4{height:14px}
+.on{background:#a02c2c}.dim{background:#8a8478}.off{background:#dcd9d1}
+.srow{padding:12px 18px;border-bottom:1px solid #eeece5;display:flex;justify-content:space-between;align-items:center;font-size:13px}
+.srow:last-child{border-bottom:none}
+.srow .ti,.srow .tic{font-size:14px;vertical-align:-2px;margin-right:8px}
+.warn{background:#f8e8e8;border:1px solid #d8a8a8;border-radius:8px;padding:12px 18px;display:flex;gap:12px;align-items:center;font-size:13px;color:#7c2222}
+.crn{position:absolute;right:-70px;bottom:-70px;width:220px;height:220px;border-radius:50%;background:#f0e6e0}
+.cursor{display:inline-block;width:2px;height:13px;background:#a02c2c;vertical-align:-2px;margin-left:1px}
+.opt{display:flex;gap:10px;align-items:center;font-size:13px;color:#4a453e}
+.acc{padding:14px 18px;display:flex;justify-content:space-between;align-items:center}
+.bar{display:flex;height:14px;border-radius:4px;overflow:hidden}
+.pbar{height:12px;background:#e6e3db;border-radius:4px}
+.pfill{height:12px;background:#a02c2c;border-radius:4px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-bsd" viewBox="0 0 24 24"><path d="M23.682 2.406c-.001-.149-.097-.187-.24-.189h-.25v.659h.108v-.282h.102l.17.282h.122l-.184-.29c.102-.012.175-.065.172-.18zm-.382.096v-.193h.13c.06-.002.145.011.143.089.005.09-.08.107-.153.103h-.12zM21.851 1.49c1.172 1.171-2.077 6.319-2.626 6.869-.549.548-1.944.044-3.115-1.128-1.172-1.171-1.676-2.566-1.127-3.115.549-.55 5.697-3.798 6.868-2.626zM1.652 6.61C.626 4.818-.544 2.215.276 1.395c.81-.81 3.355.319 5.144 1.334A11.003 11.003 0 0 0 1.652 6.61zm18.95.418a10.584 10.584 0 0 1 1.368 5.218c0 5.874-4.762 10.636-10.637 10.636C5.459 22.882.697 18.12.697 12.246.697 6.371 5.459 1.61 11.333 1.61c1.771 0 3.441.433 4.909 1.199-.361.201-.69.398-.969.574-.428-.077-.778-.017-.998.202-.402.402-.269 1.245.263 2.2.273.539.701 1.124 1.25 1.674.103.104.208.202.315.297 1.519 1.446 3.205 2.111 3.829 1.486.267-.267.297-.728.132-1.287.167-.27.35-.584.538-.927zm2.814-5.088c-.322 0-.584.266-.584.595s.261.595.584.595c.323 0 .584-.266.584-.595s-.261-.595-.584-.595zm0 1.087c-.252 0-.457-.22-.457-.492s.204-.492.457-.492c.252 0 .457.22.457.492s-.204.492-.457.492z"/></symbol>
+<symbol id="i-kde" viewBox="0 0 24 24"><path d="M13.881 0L9.89.382v16.435l3.949-.594V9.216l5.308 7.772 4.162-1.317-5.436-7.475 5.479-7.05L19.105.17 13.84 7.22zM4.834 4.005a.203.203 0 0 0-.123.059L3.145 5.63a.203.203 0 0 0-.03.248L4.949 8.9a7.84 7.84 0 0 0-.772 1.759l-3.367.7a.203.203 0 0 0-.162.199v2.215c0 .093.064.174.155.196l3.268.8a7.83 7.83 0 0 0 .801 2.03L2.98 19.683a.203.203 0 0 0 .027.254l1.566 1.567a.204.204 0 0 0 .249.03l2.964-1.8c.582.336 1.21.6 1.874.78l.692 3.325c.02.094.102.161.198.161h2.215a.202.202 0 0 0 .197-.155l.815-3.332a7.807 7.807 0 0 0 1.927-.811l2.922 1.915c.08.053.186.042.254-.026l1.567-1.566a.202.202 0 0 0 .03-.248l-1.067-1.758-.345.11a.12.12 0 0 1-.135-.047L17.371 15.8a6.347 6.347 0 1 1-8.255-8.674V5.488c-.401.14-.79.31-1.159.511l-.001-.002-2.99-1.96a.203.203 0 0 0-.132-.033Z"/></symbol>
+<symbol id="i-gnome" viewBox="0 0 24 24"><path d="M19.703 0c-4.99 0-5.927 7.111-3.12 7.111 2.81 0 8.113-7.111 3.12-7.111M11.99.872q-.119-.001-.25.016c-2.811.364-1.82 5.25-.324 5.34 1.449.09 3.032-5.347.574-5.356M7.123 2.803a1.4 1.4 0 0 0-.488.114c-2.259.933-.344 4.776.921 4.519 1.168-.24 1.319-4.671-.433-4.632Zm-3.6 3.016a1.05 1.05 0 0 0-.634.215c-1.807 1.248.607 4.269 1.671 3.799.93-.41.338-3.967-1.037-4.014m10.032 2.309c-3.835.033-8.716 1.978-9.567 5.784C3.044 18.14 7.875 24 12.915 24c2.48 0 5.34-2.24 5.875-5.077.409-2.163-4.81-1.295-4.623.137.225 1.715-1.258 2.561-2.711 1.454-4.623-3.52 7.658-5.276 6.847-10.086-.263-1.56-2.29-2.322-4.748-2.301Z"/></symbol>
+<symbol id="i-leaf" viewBox="0 0 24 24"><path d="M17 3c-6 0-11 4-11 11 0 2.5 1 4.5 2 5.8L6.5 21h2l1-1.4c1 .6 2.2.9 3.5.9 5 0 8-4.5 8-10V3h-4zm-1 4c-2.5 2-4.5 4.5-5.5 8-.3 1-.5 2-.5 3-.6-.9-1-2.1-1-3.5C9 9.5 12.5 6.4 16 7z"/></symbol>
+<symbol id="t-alert-triangle" viewBox="0 0 24 24"><path d="M12 9v4" /><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0" /><path d="M12 16h.01" /></symbol>
+<symbol id="t-apps" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M4 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M14 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M14 7l6 0" /><path d="M17 4l0 6" /></symbol>
+<symbol id="t-arrow-left" viewBox="0 0 24 24"><path d="M5 12l14 0" /><path d="M5 12l6 6" /><path d="M5 12l6 -6" /></symbol>
+<symbol id="t-arrow-right" viewBox="0 0 24 24"><path d="M5 12l14 0" /><path d="M13 18l6 -6" /><path d="M13 6l6 6" /></symbol>
+<symbol id="t-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10" /></symbol>
+<symbol id="t-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6" /></symbol>
+<symbol id="t-clock" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 7v5l3 3" /></symbol>
+<symbol id="t-cloud-download" viewBox="0 0 24 24"><path d="M19 18a3.5 3.5 0 0 0 0 -7h-1a5 4.5 0 0 0 -11 -2a4.6 4.4 0 0 0 -2.1 8.4" /><path d="M12 13l0 9" /><path d="M9 19l3 3l3 -3" /></symbol>
+<symbol id="t-database" viewBox="0 0 24 24"><path d="M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0" /><path d="M4 6v6a8 3 0 0 0 16 0v-6" /><path d="M4 12v6a8 3 0 0 0 16 0v-6" /></symbol>
+<symbol id="t-device-desktop" viewBox="0 0 24 24"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10" /><path d="M7 20h10" /><path d="M9 16v4" /><path d="M15 16v4" /></symbol>
+<symbol id="t-disc" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M7 12a5 5 0 0 1 5 -5" /><path d="M12 17a5 5 0 0 0 5 -5" /></symbol>
+<symbol id="t-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></symbol>
+<symbol id="t-feather" viewBox="0 0 24 24"><path d="M4 20l10 -10m0 -5v5h5m-9 -1v5h5m-9 -1v5h5m-5 -5l4 -4l4 -4" /><path d="M19 10c.638 -.636 1 -1.515 1 -2.486a3.515 3.515 0 0 0 -3.517 -3.514c-.97 0 -1.847 .367 -2.483 1m-3 13l4 -4l4 -4" /></symbol>
+<symbol id="t-keyboard" viewBox="0 0 24 24"><path d="M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8" /><path d="M6 10l0 .01" /><path d="M10 10l0 .01" /><path d="M14 10l0 .01" /><path d="M18 10l0 .01" /><path d="M6 14l0 .01" /><path d="M18 14l0 .01" /><path d="M10 14l4 .01" /></symbol>
+<symbol id="t-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6" /><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0" /><path d="M8 11v-4a4 4 0 1 1 8 0v4" /></symbol>
+<symbol id="t-player-play" viewBox="0 0 24 24"><path d="M7 4v16l13 -8l-13 -8" /></symbol>
+<symbol id="t-plus" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M5 12l14 0" /></symbol>
+<symbol id="t-puzzle" viewBox="0 0 24 24"><path d="M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1" /></symbol>
+<symbol id="t-refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" /></symbol>
+<symbol id="t-shield" viewBox="0 0 24 24"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" /></symbol>
+<symbol id="t-terminal-2" viewBox="0 0 24 24"><path d="M8 9l3 3l-3 3" /><path d="M13 15l3 0" /><path d="M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12" /></symbol>
+<symbol id="t-user" viewBox="0 0 24 24"><path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0" /><path d="M6 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2" /></symbol>
+<symbol id="t-wifi" viewBox="0 0 24 24"><path d="M12 18l.01 0" /><path d="M9.172 15.172a4 4 0 0 1 5.656 0" /><path d="M6.343 12.343a8 8 0 0 1 11.314 0" /><path d="M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0" /></symbol>
+<symbol id="t-world" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M3.6 9h16.8" /><path d="M3.6 15h16.8" /><path d="M11.5 3a17 17 0 0 0 0 18" /><path d="M12.5 3a17 17 0 0 1 0 18" /></symbol>
+</defs>
+</svg>
+
+<div class="doc">
+
+<h1>FreeBSD graphical installer</h1>
+<p class="meta">Design study · Ondra Knežour with Claude · July 2026 · rev 8</p>
+
+<p class="lead">A native graphical installer for FreeBSD that runs directly on the vt(4) console framebuffer — no Xorg, no Wayland, no ports dependencies. Everything below is renderable with software primitives on a memory-mapped linear framebuffer, using only what the FreeBSD base system provides.</p>
+
+<h2>Why this exists</h2>
+<p>FreeBSD's vt(4) console has no userland graphics story. The old vgl(3) library is hard-wired to the deprecated sc(4) driver — it sets VGA/VESA modes through syscons-specific ioctls that vt never implemented, and sc(4) itself now carries a formal deprecation notice (no UEFI, no UTF-8, Giant-locked). Meanwhile bsdinstall still greets users with a 1980s ncurses dialog.</p>
+<p>What vt(4) <em>does</em> offer is enough: the console tty answers fbio ioctls (<code>FBIO_GETINFO</code>, <code>FBIO_GETLINEWIDTH</code>) and lets a process <code>mmap()</code> the framebuffer — exactly the interface Xorg's scfb driver uses. Add <code>KDSETMODE KD_GRAPHICS</code> to stop the console scribbling over your pixels, kbio(4) raw keyboard, and /dev/sysmouse, and you have a complete platform for a fixed-mode graphical application in the base system.</p>
+
+<h2>Technical ground rules</h2>
+<p>These constraints shaped every visual decision in this document.</p>
+<p><strong>The video mode is fixed.</strong> vt(4) inherits whatever mode the loader set (EFI GOP) and cannot change it — after <code>ExitBootServices()</code> nothing in the base kernel can reprogram the display. The layout therefore targets ~1024×768 minimum and scales its grid to whatever fbio reports. Below that, fall back to dialog-based bsdinstall.</p>
+<p><strong>One optional mode change.</strong> If the user opts into loading a KMS driver (screen 02), the framebuffer address, stride, and resolution all change once. The renderer is built around "the mode can change exactly once": tear down, re-query fbio, re-mmap, redraw.</p>
+<p><strong>mmap is not universal.</strong> The mmap-the-console contract holds for efifb and KMS drivers — but not for the virtio-gpu console that QEMU/KVM/UTM guests get by default (arm64 especially). There the framebuffer is ordinary guest RAM that only reaches the screen when the kernel driver sends explicit flush commands to the host, so the driver forbids mmap outright (<code>vd_fb_mmap = NULL</code>); Xorg's scfb hits the same wall. Physical machines are unaffected — UEFI always yields an efifb — but VM installs are a real audience. Two answers, not mutually exclusive: the installer treats a refused mmap (FreeBSD 15 reports it as <code>EINVAL</code> with the extended-error note "cdev driver does not support mmap") the same as a too-small screen and falls back to dialog bsdinstall; and upstream FreeBSD could grow a <code>vd_fb_mmap</code> for virtio_gpu — the backing memory is plain mmap-able RAM, only the host signaling is missing, and a kernel timer flushing the screen a few times a second would cover it at installer refresh rates. Until then the VM-side workaround is a standalone <code>ramfb</code> display device, which caps the installer at ramfb's 1024×768. A hybrid device (virtio-ramfb) doesn't help: its ramfb half is a real linear framebuffer and efifb attaches to it, but QEMU scans it out only as a boot-time fallback — once the virtio-gpu half sits reset and uninitialized (which is exactly what disabling the guest driver via <code>hint.vtgpu.0.disabled="1"</code> produces), QEMU reports "display output is not active" while the guest happily draws into a framebuffer nobody shows.</p>
+<p><strong>Everything is a software primitive.</strong> Filled rectangles and horizontal spans are the atoms. Rounded corners are precomputed per-radius span tables. Hard shadows are offset gray rects; soft shadows are a small precomputed 1D blur kernel blended once per redraw. Alpha blending (read-modify-write) is affordable because the screen redraws once per keypress, never per frame.</p>
+<p><strong>Assets are embedded at build time.</strong> Logos and icons are converted from SVG/PNG to raw alpha bitmaps during build and linked into the binary — zero runtime decoders, zero file I/O. If dynamic images are ever needed, a ~500-line PNG-subset decoder on top of base <code>libz</code> is the fallback plan.</p>
+<p><strong>Keyboard first, mouse welcome.</strong> Every screen is fully operable with Tab/Space/Enter (kbio raw mode); sysmouse is a bonus. Focus is shown by inversion and accent borders — states that are trivial to redraw.</p>
+<p><strong>Text needs a real font.</strong> Spacious layouts die with the 8×16 console font. The plan is a bundled bitmap font (Terminus/spleen class, or a pre-rasterized atlas of a permissively-licensed face) at two or three fixed sizes: 22–26px headings, 14px body, 11–12px captions.</p>
+
+<h2>Design language</h2>
+<p>The palette is deliberately small — eight solid colors cover the whole installer. Warm off-whites instead of clinical gray, FreeBSD red as the single accent doing triple duty: brand, selection state, and primary action.</p>
+<p>
+<span class="sw"><i style="background:#f7f6f2"></i><code>#f7f6f2</code> canvas</span>
+<span class="sw"><i style="background:#ffffff"></i><code>#ffffff</code> cards</span>
+<span class="sw"><i style="background:#e2dfd7"></i><code>#e2dfd7</code> borders</span>
+<span class="sw"><i style="background:#a02c2c"></i><code>#a02c2c</code> accent</span>
+<span class="sw"><i style="background:#26221e"></i><code>#26221e</code> text</span>
+<span class="sw"><i style="background:#7a746a"></i><code>#7a746a</code> secondary</span>
+<span class="sw"><i style="background:#e6ede2"></i><code>#e6ede2</code> success tint</span>
+<span class="sw"><i style="background:#f8ecd9"></i><code>#f8ecd9</code> warning tint</span>
+</p>
+<p>Corner radii are 8px for cards and buttons, 3px for checkboxes, 4px for badges and progress bars — enough to feel modern, square enough to feel like an OS tool (an earlier draft with pill-shaped badges read as a web app and was rejected). Shadows appear in exactly two places: the selected/focused card and the primary button. Icons are Tabler-style outlines (MIT), used only where they speed recognition: device categories, driver sources, navigation arrows. Decoration is limited to the FreeBSD sphere — large on first/last screens, 16px in every header (an earlier draft's faint corner circles were cut: less is more). Every step screen carries a progress strip in the header's top-right corner: the step name over a row of nine small rectangles, filled up to the current step.</p>
+<p>The layout contract, held on every screen: one question per screen with a 22px title and one-line explanation; 48px gutters; Back bottom-left, primary action bottom-right, skip/escape paths in the middle as plain text; the primary button always says what it will actually do ("Load from media and download 14 MB", "Erase ada0 and install" — never "OK" or "Finish").</p>
+
+<h2>00 · Splash (fallback state, usually never seen)</h2>
+<p>Honesty pass: by the time the installer process runs, kernel device probing, devd/devmatch, and usually the DHCP lease are already finished — a splash narrating them would be theater. The slow stretch a user actually experiences is earlier (loader + kernel + memory-disk loading from USB), and that is covered by a <em>static</em> image the existing boot chain already provides: the graphics-capable loader with a logo and <code>boot_mute</code> to hide the dmesg scroll. The installer itself therefore boots straight to the welcome screen and runs its own startup work asynchronously — tasting disks, walking pciconf, starting the Wi-Fi scan, waiting out a straggling lease, querying NTP for the clock heuristic. Welcome needs none of those results, and by the time a human picks a language the probes are long done.</p>
+<p>This screen survives only as a fallback for the rare case where the installer genuinely cannot proceed yet (slow USB settle, missing lease it must have) — its task line then names the installer's own real work, never the kernel's. The console-map hint (log on console 2 via Alt+F2, emergency shell on console 3; vt(4) keeps console switching alive in <code>KD_GRAPHICS</code> mode via <code>VT_PROCESS</code>) repeats in the welcome footer so it isn't lost when this screen never shows.</p>
+<figure>
+<div class="frame">
+  <div class="bd" style="text-align:center;padding:96px 48px 56px">
+    <svg width="88" height="88" fill="#a02c2c" style="margin-bottom:18px"><use href="#i-bsd"/></svg>
+    <div style="font-size:24px;margin-bottom:4px">FreeBSD 15.0</div>
+    <div class="s" style="margin-bottom:44px">Installer is starting</div>
+    <div class="pbar" style="width:320px;height:8px;margin:0 auto"><div class="pfill" style="width:40%;height:8px"></div></div>
+    <div class="ts" style="margin-top:12px;margin-bottom:64px">Probing hardware…</div>
+    <div class="ts" style="border-top:1px solid #e6e3db;padding-top:16px;max-width:460px;margin:0 auto;font-size:12px"><svg class="tic" style="font-size:13px;vertical-align:-2px"><use href="#t-keyboard"/></svg> Detailed log runs on console 2 — press Alt+F2 to view it, Alt+F1 to return here.</div>
+  </div>
+</div>
+<figcaption>Splash — fallback wait state only; most boots never render it.</figcaption>
+</figure>
+
+<h2>01 · Welcome</h2>
+<p>First contact sets the tone: one obvious action and quiet escape hatches to the live system and rescue shell that experienced users look for on install media. Language and keymap moved to the next screen, where location prefills them — welcome stays action-only. The progress strip starts here: nine rectangles, one filled. The small print carries the console map (log on Alt+F2, shell on Alt+F3), since the splash that used to teach it rarely renders at all.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Welcome<div class="segs"><b class="f"></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd" style="text-align:center;padding-top:48px">
+    <svg width="72" height="72" fill="#a02c2c" style="margin-bottom:14px"><use href="#i-bsd"/></svg>
+    <div style="font-size:26px;margin-bottom:8px">Welcome to FreeBSD 15.0</div>
+    <div class="s" style="margin-bottom:34px">A few questions and you'll be up and running.</div>
+    <span class="bp" style="padding:11px 34px">Install FreeBSD <svg class="tic" style="font-size:14px;vertical-align:-2px"><use href="#t-arrow-right"/></svg></span>
+    <div style="font-size:13px;color:#7a746a;margin-top:20px"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-player-play"/></svg> Live system &nbsp;·&nbsp; <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-terminal-2"/></svg> Rescue shell</div>
+    <div class="ts" style="margin-top:16px">Log on console 2 (Alt+F2) · shell on console 3 (Alt+F3)</div>
+  </div>
+</div>
+<figcaption>Welcome — action-only, escape hatches visible, progress strip begins.</figcaption>
+</figure>
+
+<h2>02 · Location and language</h2>
+<p>One location choice drives three prefills: time zone, language, and keymap, each marked "auto" until the user overrides it (an override clears the badge and pins the value). The live clock makes the time zone verifiable at a glance. Clock synchronization is no longer asked here — it's simply the ntpd entry on the services screen. This replaces the split welcome-dropdowns + late-timezone arrangement; the split variant is kept at screen 11 for comparison. The language list only offers what the installer can honestly deliver (font coverage ∩ existing catalogs); system locales are a larger set, so when they diverge — Slovak system, no Slovak installer catalog yet — an inline warning appears with a second selector for the installation UI only, shown in the figure.</p>
+<p>The hardware-clock row answers bsdinstall's "is the CMOS clock set to UTC?" question without asking it as a riddle. Once NTP time is available (servers courtesy of DHCP option 42 or the pool), the guess is mechanical: RTC within a couple of minutes of UTC means UTC; RTC matching UTC plus the local offset means localtime — the classic dual-boot-with-Windows signature. The offset-zero case is ambiguous and defaults to UTC, as does the no-network case. Like every guessed value on this screen it wears an "auto" badge and is freely editable, because no heuristic survives all the machines people actually own.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Location<div class="segs"><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Where are you?</div>
+    <div class="s">Pick your location — time zone, language and keymap follow. Adjust anything we guessed wrong.</div>
+    <div class="g2" style="margin-bottom:14px">
+      <div class="fld sel"><div class="lbl">Location</div><div>Czechia ▾</div></div>
+      <div class="fld"><div class="lbl">Time zone <span class="badge b-n" style="margin-left:4px">auto</span></div><div>Europe/Prague ▾</div></div>
+      <div class="fld"><div class="lbl">Language <span class="badge b-n" style="margin-left:4px">auto</span></div><div>Čeština ▾</div></div>
+      <div class="fld"><div class="lbl">Keymap <span class="badge b-n" style="margin-left:4px">auto</span></div><div>Czech (QWERTZ) ▾</div></div>
+    </div>
+    <div class="card" style="padding:13px 18px;display:flex;justify-content:space-between;align-items:center"><span class="hdesc"><svg class="tic" style="font-size:14px;vertical-align:-2px"><use href="#t-clock"/></svg> Current time</span><span style="font-size:15px;font-family:ui-monospace,Consolas,monospace">Tue 2026-07-07 14:32 CEST</span></div>
+    <div class="card" style="padding:13px 18px;display:flex;justify-content:space-between;align-items:center;margin-top:10px"><span class="hdesc">Hardware clock stores</span><span style="font-size:14px">UTC ▾ <span class="badge b-n" style="margin-left:4px">auto</span></span></div>
+    <div style="background:#f8ecd9;border:1px solid #e0c99a;border-radius:8px;padding:12px 18px;margin-top:14px">
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><svg class="tic" style="font-size:15px;color:#7a5210"><use href="#t-alert-triangle"/></svg><span style="font-size:13px;color:#7a5210">Slovenčina isn't translated in the installer yet. Your system will use Slovak — choose a language for the installation itself:</span></div>
+      <div class="fld" style="max-width:240px;padding:9px 14px;margin-left:25px"><div class="lbl">Installer language</div><div>Čeština ▾</div></div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Location — one choice prefills three, "auto" badges show what was guessed.</figcaption>
+</figure>
+
+<h2>03 · Hardware drivers</h2>
+<p>The installer's headline feature — and it builds on machinery the boot already ran. Since FreeBSD 12, devd(8) fires devmatch(8) at boot: it compares each unattached device's PNP info against the linker hints of modules on the media and kldloads whatever matches. That is how em and snd_hda in the last row attached "automatically." The installer's own pass covers the three cases devmatch cannot: kmods that live outside base (drm-kmod from <code>FreeBSD-ports-kmods</code>, built against the RELEASE GENERIC kernel so the ABI matches), devices whose driver needs firmware fetched separately (what fwget(8) does for wifi and GPUs), and devices with no FreeBSD driver at all — listed last, so the user learns <em>now</em> that the fingerprint reader will need extra action or won't work, rather than discovering it post-install. Each actionable card states where the driver comes from and what a download costs; the primary button repeats the plan verbatim. Status lines are written as plain sentences, pluralized at runtime (“this device was” / “these devices were”) — the devmatch machinery stays behind the curtain.</p>
+<p>Sequencing is deliberate: this happens <em>before</em> any disk writes, so if a KMS driver hangs the machine the user reboots and declines, having lost nothing. Loading i915kms switches vt to the KMS framebuffer — the one sanctioned mode change. Accepted drivers are also written to the target system's <code>rc.conf</code> (<code>kld_list</code>), so the installed system boots with working graphics and Wi-Fi from the first start. A monitor icon stands for the GPU — people associate graphics with the screen, not with a chip hidden in the case. A text-only variant of the cards is shown below for comparison; the icons are embedded bitmaps either way, so the cost difference is zero.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Hardware<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Hardware drivers</div>
+    <div class="s">Optional drivers found for your hardware. Nothing is written to disk yet.</div>
+    <div class="card hcard"><svg class="tic"><use href="#t-device-desktop"/></svg><div style="flex:1">
+      <div class="hrow"><span class="ck">✓</span><span class="hname">Intel UHD Graphics 620</span><span class="badge b-i"><svg class="tic" style="font-size:11px;vertical-align:-1px"><use href="#t-cloud-download"/></svg> Internet · 14 MB</span></div>
+      <div class="hdesc">i915kms — resolution switching, smoother rendering. From FreeBSD-ports-kmods repository.</div>
+    </div></div>
+    <div class="card hcard"><svg class="tic"><use href="#t-wifi"/></svg><div style="flex:1">
+      <div class="hrow"><span class="ck">✓</span><span class="hname">Realtek RTL8821CE Wi-Fi</span><span class="badge b-ok"><svg class="tic" style="font-size:11px;vertical-align:-1px"><use href="#t-disc"/></svg> On install media</span></div>
+      <div class="hdesc">rtw88 driver and firmware — enables Wi-Fi during installation.</div>
+    </div></div>
+    <div style="padding:0 20px 12px;display:flex;align-items:center;gap:10px"><svg class="tic" style="font-size:16px;color:#3c5a2e"><use href="#t-check"/></svg><span class="hdesc">These devices were identified automatically and their drivers are already loaded: Ethernet (em), audio (snd_hda).</span></div>
+    <div class="card" style="padding:14px 20px;border-style:dashed">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><svg class="tic" style="font-size:16px;color:#7a5210"><use href="#t-alert-triangle"/></svg><span style="font-size:13px;color:#4a453e">2 devices without a driver</span></div>
+      <div class="ts" style="margin-left:26px;line-height:1.9">Goodix fingerprint reader — USB 27c6:5395<br>O2 Micro SD/MMC card reader — PCI 1217:8621</div>
+      <div class="ts" style="margin-left:26px;margin-top:4px">FreeBSD has no driver for these devices. Everything else will work; check the wiki for their status.</div>
+    </div>
+  </div>
+  <div class="ft"><span style="font-size:13px" class="mut">Skip, use safe defaults</span><span class="bp" style="padding:9px 22px">Load from media and download 14 MB</span></div>
+</div>
+<figcaption>Hardware drivers — source and cost per driver, action button states the plan.</figcaption>
+</figure>
+
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Hardware<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Hardware drivers</div>
+    <div class="s">Optional drivers found for your hardware. Nothing is written to disk yet.</div>
+    <div class="card" style="padding:16px 20px;margin-bottom:12px">
+      <div class="hrow"><span class="ck">✓</span><span class="hname">Intel UHD Graphics 620</span><span class="badge b-i">Internet · 14 MB</span></div>
+      <div class="hdesc" style="margin-left:25px">i915kms — resolution switching, smoother rendering. From FreeBSD-ports-kmods repository.</div>
+    </div>
+    <div class="card" style="padding:16px 20px;margin-bottom:12px">
+      <div class="hrow"><span class="ck">✓</span><span class="hname">Realtek RTL8821CE Wi-Fi</span><span class="badge b-ok">On install media</span></div>
+      <div class="hdesc" style="margin-left:25px">rtw88 driver and firmware — enables Wi-Fi during installation.</div>
+    </div>
+    <div style="padding:0 20px" class="hdesc">✓ These devices were identified automatically and their drivers are already loaded: Ethernet (em), audio (snd_hda).</div>
+  </div>
+  <div class="ft"><span style="font-size:13px" class="mut">Skip, use safe defaults</span><span class="bp" style="padding:9px 22px">Load from media and download 14 MB</span></div>
+</div>
+<figcaption>Variant — the same screen without category icons, for comparison.</figcaption>
+</figure>
+
+<h2>03b · Display (only after a KMS driver loads)</h2>
+<p>This screen exists only on the path where the user opted into a KMS driver — skip the driver and it never appears. It does two jobs: confirms the risky step worked (the green banner is the payoff for the opt-in), and exposes the capability the driver just unlocked — resolution switching, which plain vt/efifb could not do. The mode list comes straight from the DRM connector's mode enumeration. "Native" is the monitor's preferred mode from its EDID block, which also yields the vendor (PNP ID, e.g. GSM → LG), the model-name descriptor, and — via DRM — the connector it hangs on. Hence the monitor line: make "native" mean "native for <em>this</em> LG on HDMI-1", not an abstract label. None of this is visible without KMS — one more quiet argument for the opt-in.</p>
+<p>Changing modes uses the monitor-OSD safety pattern: the new mode applies immediately and reverts automatically after 10 seconds unless confirmed, because a failed modeset leaves an unreadable screen and Back buttons don't help when you can't see them. For the renderer this reuses the same teardown/re-query/re-mmap path the driver load already exercised — "the mode can change once" simply generalizes to once per confirmed user action. The chosen mode is also written to the installed system's <code>loader.conf</code> (<code>kern.vt.fb.default_mode</code>), so the console comes up in it from the first boot.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Hardware · Display<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Display</div>
+    <div class="s" style="margin-bottom:20px">Pick a resolution for the installer and the console of the installed system.</div>
+    <div style="background:#e6ede2;border:1px solid #c3d4bb;border-radius:8px;padding:12px 18px;display:flex;gap:12px;align-items:center;margin-bottom:12px"><svg class="tic" style="font-size:18px;color:#3c5a2e"><use href="#t-check"/></svg><span style="font-size:13px;color:#3c5a2e">i915kms loaded — Intel UHD Graphics 620 is now driving the screen.</span></div>
+    <div class="card" style="padding:12px 18px;display:flex;gap:12px;align-items:center;margin-bottom:18px"><svg class="tic" style="font-size:18px;color:#a02c2c"><use href="#t-device-desktop"/></svg><span style="font-size:13px;color:#4a453e">LG ULTRAWIDE 29" — connected via HDMI-1</span><span class="ts" style="margin-left:auto;font-family:ui-monospace,Consolas,monospace">GSM · EDID</span></div>
+    <div class="g3" style="margin-bottom:16px">
+      <div class="tile sel" style="padding:13px 14px"><div style="font-size:14px;color:#26221e">1920 × 1080</div><div class="ts">60 Hz · <span style="background:#f3e2e2;color:#7c2222;padding:1px 6px;border-radius:4px">monitor native</span></div></div>
+      <div class="tile" style="padding:13px 14px"><div style="font-size:14px;color:#4a453e">1600 × 900</div><div class="ts">60 Hz</div></div>
+      <div class="tile" style="padding:13px 14px"><div style="font-size:14px;color:#4a453e">1366 × 768</div><div class="ts">60 Hz</div></div>
+      <div class="tile" style="padding:13px 14px"><div style="font-size:14px;color:#4a453e">1280 × 1024</div><div class="ts">60 Hz</div></div>
+      <div class="tile" style="padding:13px 14px"><div style="font-size:14px;color:#4a453e">1280 × 720</div><div class="ts">60 Hz</div></div>
+      <div class="tile" style="padding:13px 14px"><div style="font-size:14px;color:#4a453e">1024 × 768</div><div class="ts">60 Hz</div></div>
+    </div>
+    <div class="ts"><svg class="tic" style="font-size:13px;vertical-align:-2px"><use href="#t-clock"/></svg> A new resolution applies immediately. If the screen stays readable, confirm within 10 seconds — otherwise it reverts on its own.</div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Display — driver success, the monitor identified from EDID, and “native” anchored to that monitor.</figcaption>
+</figure>
+
+<h2>04 · Network — interfaces</h2>
+<p>Interfaces appear as cards with live state (link, lease) rather than as a bare device list; the common case — wired DHCP — is already done by the time the user arrives, and the screen just confirms it. The interface part is skippable, but the screen itself never disappears: on a machine with no usable NIC it degrades to the hostname question alone, because a hostname is needed with or without a network.</p>
+<p>The hostname is prefilled from whatever the environment offers, best first: DHCP option 12 (host-name) if the server assigns one, a reverse-DNS PTR lookup on the leased address, and finally a generated <code>freebsd-XXXX</code> from the machine's hostid — always editable, the "auto" badge clearing on first keystroke. DHCP is generous beyond addresses, and the installer should harvest all of it: DNS servers (option 6), domain and search list (15, 119) to complete the FQDN, and NTP servers (42), which feed the clock display on the location screen and the UTC-vs-localtime detection described there.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Network<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Network</div>
+    <div class="s">Two interfaces found. Pick one to configure now, or skip.</div>
+    <div class="fld" style="margin-bottom:14px;max-width:340px"><div class="lbl">Hostname <span class="badge b-n" style="margin-left:4px">auto — from DHCP</span></div><div style="font-family:ui-monospace,Consolas,monospace;font-size:14px">knezour-nb.local</div></div>
+    <div class="card sel" style="padding:16px 20px;margin-bottom:12px">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:4px"><span class="rd"></span><span class="hname">em0 — Ethernet</span><span class="badge b-ok">Link up</span></div>
+      <div class="hdesc" style="margin-left:28px">DHCP · 192.168.1.42 / 24 · gateway 192.168.1.1</div>
+      <div style="font-size:13px;color:#a02c2c;margin-left:28px;margin-top:8px">Adjust addresses…</div>
+    </div>
+    <div class="card" style="padding:16px 20px">
+      <div style="display:flex;align-items:center;gap:12px"><span class="rd0"></span><span class="hname" style="color:#4a453e">wlan0 — Wi-Fi (RTL8821CE)</span><span class="badge b-n">Not connected</span></div>
+      <div style="font-size:13px;color:#a02c2c;margin-left:28px;margin-top:8px">Select network…</div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span style="font-size:13px" class="mut">Skip for now</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Interfaces — live state on cards, wired DHCP already done, step skippable.</figcaption>
+</figure>
+
+<h2>05 · Network — Wi-Fi scan</h2>
+<p>Entered from a wireless interface. Networks sort by signal; each row shows security (lock icon + WPA badge, explicit "Open" pill for unsecured) and band. Selecting a row expands it in place for the password — no separate dialog, keeping the one-surface model that both keyboard focus handling and the renderer prefer. Signal bars are four rects; the whole row costs nothing to draw. The regulatory domain — which channels and power levels the radio may legally use — is prefilled from the location screen's country and applied via the wlan regdomain machinery; it stays editable for the traveler installing on hardware bought elsewhere.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Network · Wi-Fi<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px"><span style="font-size:22px">Wi-Fi networks</span><span style="font-size:13px;color:#a02c2c"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-refresh"/></svg> Rescan</span></div>
+    <div class="s" style="margin-bottom:22px">wlan0 (Realtek RTL8821CE) — 5 networks found.</div>
+    <div class="card sel" style="padding:14px 18px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><span class="wname" style="color:#26221e">Chalupa</span><svg class="tic" style="font-size:14px;color:#9a948a"><use href="#t-lock"/></svg><span class="bars"><span class="b1 on"></span><span class="b2 on"></span><span class="b3 on"></span><span class="b4 on"></span></span><span class="ts">WPA2 · 5 GHz</span></div>
+      <div style="display:flex;gap:10px">
+        <div class="fld" style="flex:1;padding:9px 14px"><span class="lbl" style="display:inline;margin-right:10px">Password</span><span>••••••••<span class="cursor"></span></span></div>
+        <span class="bp" style="padding:9px 20px;font-size:13px">Connect</span>
+      </div>
+    </div>
+    <div class="card wrow"><span class="wname">TP-LINK_5D42</span><svg class="tic" style="font-size:14px;color:#9a948a"><use href="#t-lock"/></svg><span class="bars"><span class="b1 dim"></span><span class="b2 dim"></span><span class="b3 dim"></span><span class="b4 off"></span></span><span class="ts">WPA2 · 2.4 GHz</span></div>
+    <div class="card wrow"><span class="wname">Vodafone-B21A</span><svg class="tic" style="font-size:14px;color:#9a948a"><use href="#t-lock"/></svg><span class="bars"><span class="b1 dim"></span><span class="b2 dim"></span><span class="b3 off"></span><span class="b4 off"></span></span><span class="ts">WPA3 · 5 GHz</span></div>
+    <div class="card wrow" style="margin-bottom:0"><span class="wname">CafeGuest</span><span class="badge" style="border:1px solid #e2dfd7;color:#9a948a">Open</span><span class="bars"><span class="b1 dim"></span><span class="b2 off"></span><span class="b3 off"></span><span class="b4 off"></span></span><span class="ts">2.4 GHz</span></div>
+    <div class="fld" style="margin-top:14px;max-width:300px"><div class="lbl">Regulatory domain <span class="badge b-n" style="margin-left:4px">auto — from location</span></div><div style="font-size:14px">CZ — Czechia ▾</div></div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span style="font-size:13px" class="mut">Skip Wi-Fi, use Ethernet only</span></div>
+</div>
+<figcaption>Wi-Fi scan — inline password on the selected row, no modal dialogs.</figcaption>
+</figure>
+
+<h2>06 · Network — addresses</h2>
+<p>Per-interface IPv4 and IPv6, each independently DHCP/SLAAC, static, or off — both protocols optional, with one guard sentence explaining when at least one is needed. The automatic options show their live result inline, so "DHCP" is a verifiable fact, not a hope. Static fields use the monospace face; addresses are the one place alignment aids reading.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Network · Addresses<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Addresses for wlan0</div>
+    <div class="s">Both are optional, but at least one is needed to download packages.</div>
+    <div class="card" style="padding:16px 20px;margin-bottom:12px">
+      <div class="lbl" style="margin-bottom:12px;font-size:12px">IPv4</div>
+      <div style="display:flex;gap:22px;margin-bottom:14px"><span><span class="rd"></span>DHCP</span><span style="color:#4a453e"><span class="rd0"></span>Static</span><span style="color:#4a453e"><span class="rd0"></span>Off</span></div>
+      <div class="hdesc"><svg class="tic" style="font-size:13px;color:#3c5a2e;vertical-align:-1px"><use href="#t-check"/></svg> Lease obtained — 192.168.1.87/24, gateway 192.168.1.1, DNS 192.168.1.1</div>
+    </div>
+    <div class="card" style="padding:16px 20px">
+      <div class="lbl" style="margin-bottom:12px;font-size:12px">IPv6</div>
+      <div style="display:flex;gap:22px;margin-bottom:14px"><span style="color:#4a453e"><span class="rd0"></span>SLAAC</span><span><span class="rd"></span>Static</span><span style="color:#4a453e"><span class="rd0"></span>Off</span></div>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+        <div class="fld sel" style="padding:9px 14px"><div class="lbl">Address / prefix</div><div class="b-mono" style="font-family:ui-monospace,Consolas,monospace">2001:db8:2:1::7/64<span class="cursor"></span></div></div>
+        <div class="fld" style="padding:9px 14px"><div class="lbl">Gateway</div><div class="ph" style="font-family:ui-monospace,Consolas,monospace">fe80::1</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Addresses — v4 and v6 independent, automatic modes show their live result.</figcaption>
+</figure>
+
+<h2>07 · Disk setup</h2>
+<p>Guided ZFS is the recommended default and the selected card carries all the detail: a proportional partition preview (efi / swap / zroot as colored spans — squared corners; an early pill-shaped draft looked like a toy) and the resulting layout in words. UFS and manual partitioning stay one keypress away but visually quiet. Encryption is a single checkbox here; the passphrase is collected on commit.</p>
+<p>The target disk is identified by everything CAM/GEOM knows about it — device name, vendor, model, capacity, and serial number (<code>diskinfo -v</code> / CAM inquiry data). On a machine with three visually identical SSDs the serial is the only string the user can physically match against the label on the drive, so it appears here at selection time and is repeated verbatim in the final warning on the summary screen.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Disk<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">How should the disk be set up?</div>
+    <div class="s" style="margin-bottom:8px">The guided options handle partitioning for you.</div>
+    <div class="card" style="padding:12px 18px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center">
+      <span style="display:flex;gap:10px;align-items:center"><svg class="tic" style="font-size:18px;color:#a02c2c"><use href="#t-database"/></svg><span><span style="font-size:14px">ada0 — Samsung SSD 870 EVO · 238 GB</span><br><span class="ts" style="font-family:ui-monospace,Consolas,monospace">serial S5Y1NG0N409762K</span></span></span>
+      <span style="font-size:13px;color:#a02c2c">Change disk…</span>
+    </div>
+    <div class="card sel" style="padding:18px 22px;margin-bottom:14px">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px"><span class="rd"></span><span class="hname">Guided — ZFS on root</span><span class="badge" style="background:#f3e2e2;color:#7c2222">Recommended</span></div>
+      <div class="hdesc" style="margin-left:28px;margin-bottom:14px">Snapshots, checksums, optional encryption.</div>
+      <div class="bar" style="margin-left:28px"><div style="width:8%;background:#c9a45c"></div><div style="width:14%;background:#6d89a6;margin:0 2px"></div><div style="width:78%;background:#7d9a6d"></div></div>
+      <div class="ts" style="margin-left:28px;margin-top:6px">efi 260 MB · swap 8 GB · zroot 230 GB</div>
+      <div class="opt" style="margin-left:28px;margin-top:12px"><span class="ck">✓</span> Encrypt disk (GELI)</div>
+    </div>
+    <div class="card" style="padding:18px 22px;margin-bottom:14px"><div style="display:flex;align-items:center;gap:12px"><span class="rd0"></span><span class="hname" style="color:#4a453e">Guided — UFS</span></div></div>
+    <div class="card" style="padding:18px 22px"><div style="display:flex;align-items:center;gap:12px"><span class="rd0"></span><span class="hname" style="color:#4a453e">Manual partitioning</span></div></div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Disk setup — recommended default carries the detail, alternatives stay quiet.</figcaption>
+</figure>
+
+<h2>07b · ZFS pool layout (multiple disks)</h2>
+<p>Appears only when guided ZFS is chosen and more than one disk exists. The layout choice is the important decision, so each option states its consequence in usable capacity and failure tolerance — computed live from the checked disks — instead of assuming the user knows what raidz1 trades away. Layouts the disk count can't support (RAID-Z2 with three disks) stay visible but disabled, teaching what would unlock them. Every disk row carries the full identity again — model and serial — because this is exactly the screen where picking the wrong physical disk hurts. Pool name, per-disk swap, and 4K-sector forcing map straight to bsdinstall's zfsboot options.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Disk · ZFS pool<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd" style="padding-top:32px">
+    <div class="t">ZFS pool layout</div>
+    <div class="s" style="margin-bottom:20px">Three disks found. Redundancy costs capacity — usable space shown per layout.</div>
+    <div class="g3" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px">
+      <div class="tile" style="padding:12px 10px"><div style="font-size:13px;color:#4a453e">Stripe</div><div class="ts">~714 GB · no safety</div></div>
+      <div class="tile" style="padding:12px 10px"><div style="font-size:13px;color:#4a453e">Mirror</div><div class="ts">~238 GB · 2 may fail</div></div>
+      <div class="tile sel" style="padding:12px 10px"><div style="font-size:13px;color:#26221e">RAID-Z1</div><div class="ts">~476 GB · 1 may fail</div></div>
+      <div class="tile" style="padding:12px 10px"><div style="font-size:13px;color:#b3ada2">RAID-Z2</div><div class="ts" style="color:#b3ada2">needs 4 disks</div></div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="srow"><span style="display:flex;gap:10px;align-items:center"><span class="ck">✓</span>ada0 — Samsung SSD 870 EVO · 238 GB</span><span class="ts" style="font-family:ui-monospace,Consolas,monospace">S5Y1NG0N409762K</span></div>
+      <div class="srow"><span style="display:flex;gap:10px;align-items:center"><span class="ck">✓</span>ada1 — Samsung SSD 870 EVO · 238 GB</span><span class="ts" style="font-family:ui-monospace,Consolas,monospace">S5Y1NG0N409881C</span></div>
+      <div class="srow"><span style="display:flex;gap:10px;align-items:center"><span class="ck">✓</span>ada2 — Samsung SSD 870 EVO · 238 GB</span><span class="ts" style="font-family:ui-monospace,Consolas,monospace">S5Y1NG0N410034D</span></div>
+    </div>
+    <div class="g3">
+      <div class="fld" style="padding:9px 14px"><div class="lbl">Pool name</div><div style="font-family:ui-monospace,Consolas,monospace;font-size:14px">zroot</div></div>
+      <div class="fld" style="padding:9px 14px"><div class="lbl">Swap per disk</div><div style="font-size:14px">4 GB ▾</div></div>
+      <div class="opt" style="padding-left:4px"><span class="ck"></span> Force 4K sectors</div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>ZFS pool — consequences computed live, impossible layouts teach their requirements.</figcaption>
+</figure>
+
+<h2>07c · Manual partitioning</h2>
+<p>The full gpart editor for people who know exactly what they want: scheme selection (GPT default), a proportional map, and a table where the selected row exposes Edit/Delete inline and free space exposes Add — the same interaction grammar as everywhere else, no modal dialogs. The critical property is staging: every operation edits an in-memory plan, and nothing touches the disk until the "Erase and install" commit at the very end of setup. The screen says so in its second sentence — worded carefully ("changes apply at the very end, after the final review") so nobody goes hunting for a confirm button on <em>this</em> screen. That single sentence turns a terrifying screen into a safe sandbox — with "Undo all" and an "Auto layout instead" escape for the user who wanders in by mistake.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Disk · Manual<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd" style="padding-top:32px">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px"><span style="font-size:22px">Manual partitioning — ada0</span><span class="stp">GPT ▾</span></div>
+    <div class="s" style="margin-bottom:18px">238 GB total · 12 GB free. Nothing is written to disk yet — changes apply at the very end, after the final review.</div>
+    <div class="bar" style="height:16px;margin-bottom:14px"><div style="width:2%;background:#c9a45c"></div><div style="width:6%;background:#6d89a6;margin:0 2px"></div><div style="width:87%;background:#7d9a6d"></div><div style="width:5%;background:#e6e3db;margin-left:2px"></div></div>
+    <div class="card" style="margin-bottom:12px;font-size:13px;overflow:hidden">
+      <div style="padding:10px 16px;border-bottom:1px solid #eeece5;display:grid;grid-template-columns:90px 130px 1fr 80px;gap:8px;color:#9a948a;font-size:11px"><span>Partition</span><span>Type</span><span>Mount</span><span style="text-align:right">Size</span></div>
+      <div style="padding:10px 16px;border-bottom:1px solid #eeece5;display:grid;grid-template-columns:90px 130px 1fr 80px;gap:8px"><span style="font-family:ui-monospace,Consolas,monospace">ada0p1</span><span>efi</span><span>/boot/efi</span><span style="text-align:right">260 MB</span></div>
+      <div style="padding:10px 16px;border-bottom:1px solid #eeece5;display:grid;grid-template-columns:90px 130px 1fr 80px;gap:8px"><span style="font-family:ui-monospace,Consolas,monospace">ada0p2</span><span>freebsd-swap</span><span>—</span><span style="text-align:right">8 GB</span></div>
+      <div style="padding:10px 16px;border-bottom:1px solid #eeece5;background:#faf3f3;border-left:3px solid #a02c2c;display:grid;grid-template-columns:87px 130px 1fr 80px;gap:8px"><span style="font-family:ui-monospace,Consolas,monospace">ada0p3</span><span>freebsd-zfs</span><span>zroot · <span style="color:#a02c2c">Edit</span> · <span style="color:#a02c2c">Delete</span></span><span style="text-align:right">218 GB</span></div>
+      <div style="padding:10px 16px;display:grid;grid-template-columns:90px 130px 1fr 80px;gap:8px;color:#9a948a"><span>—</span><span>free space</span><span style="color:#a02c2c">+ Add partition…</span><span style="text-align:right">12 GB</span></div>
+    </div>
+    <div class="ts">Changes are staged: 1 partition resized. <span style="color:#a02c2c">Undo all</span> · <span style="color:#a02c2c">Auto layout instead…</span></div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Use this layout <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Manual partitioning — staged edits, inline row actions, honest escape hatches.</figcaption>
+</figure>
+
+<h2>08 · Optional components</h2>
+<p>Distribution sets, reorganized by audience. lib32 stands alone; everything developer-facing (src, ports, debug symbols, tests) folds into a Development group with a selection count — progressive disclosure so a first-time user sees one decision, not six, while a developer opens the group once. Base system is shown but locked; hiding it entirely would invite "where's the OS?" doubts.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Components<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Optional components</div>
+    <div class="s">The base system is always installed.</div>
+    <div class="card" style="padding:14px 18px;margin-bottom:10px;display:flex;gap:10px;align-items:center"><span class="ck" style="background:#c5c1b8">✓</span><div><div style="color:#9a948a">Base system</div><div class="ts">Required</div></div></div>
+    <div class="card" style="padding:14px 18px;margin-bottom:10px;display:flex;gap:10px;align-items:center"><span class="ck">✓</span><div><div>lib32</div><div class="ts">32-bit compatibility libraries</div></div></div>
+    <div class="card">
+      <div class="acc" style="border-bottom:1px solid #eeece5"><div style="display:flex;gap:10px;align-items:center"><span class="mut" style="font-size:12px">▾</span><div><div>Development</div><div class="ts">Sources, ports, debugging</div></div></div><span class="ts">1 of 4 selected</span></div>
+      <div style="padding:6px 18px 12px 40px">
+        <div class="opt" style="padding:7px 0"><span class="ck" style="width:14px;height:14px;line-height:14px;font-size:10px">✓</span> System sources <span class="mut">/usr/src</span></div>
+        <div class="opt" style="padding:7px 0"><span class="ck0" style="width:14px;height:14px"></span> Ports tree <span class="mut">/usr/ports</span></div>
+        <div class="opt" style="padding:7px 0"><span class="ck0" style="width:14px;height:14px"></span> Debug symbols <span class="mut">base-dbg, kernel-dbg</span></div>
+        <div class="opt" style="padding:7px 0"><span class="ck0" style="width:14px;height:14px"></span> Test suite <span class="mut">/usr/tests</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Components — developer sets grouped behind one expandable row.</figcaption>
+</figure>
+
+<h2>08b · Installation source</h2>
+<p>Two decisions live here. First, since FreeBSD 15.0 the base system itself comes in two formats: <strong>packages (pkgbase)</strong>, managed entirely by pkg(8) afterwards, or the legacy <strong>distribution sets</strong>, updated via freebsd-update(8) — kept for the 15.x lifetime and planned for removal in time for FreeBSD 16 (open-source schedules being what they are); either way pkgbase is the honest default for new installs. Second, where the bits come from: memstick and disc1 images don't carry every set, and a desktop choice always means packages from the network. When everything selected is on the media, this screen never appears; when something is missing, it shows exactly what comes from where and what the download costs, with the mirror chosen automatically by probing a handful of candidates and picking the fastest — overridable for the user behind a corporate mirror. Downloads are checksummed against the release manifests and resume on failure.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Components · Source<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b><b></b></div></div></div>
+  <div class="bd" style="padding-top:32px">
+    <div class="t">Installation source</div>
+    <div class="s" style="margin-bottom:16px">How should the base system be installed and where from?</div>
+    <div class="g2" style="margin-bottom:16px">
+      <div class="card sel" style="padding:13px 16px"><div style="display:flex;gap:10px;align-items:center;margin-bottom:3px"><span class="rd"></span><span style="font-size:14px">Packages (pkgbase)</span><span class="badge" style="background:#f3e2e2;color:#7c2222">Recommended</span></div><div class="ts" style="margin-left:28px">Updated with pkg(8), component by component</div></div>
+      <div class="card" style="padding:13px 16px"><div style="display:flex;gap:10px;align-items:center;margin-bottom:3px"><span class="rd0"></span><span style="font-size:14px;color:#4a453e">Distribution sets</span></div><div class="ts" style="margin-left:28px">Legacy base.txz — planned for removal in FreeBSD 16</div></div>
+    </div>
+    <div class="card" style="padding:14px 18px;margin-bottom:10px;display:flex;gap:12px;align-items:center"><svg class="tic" style="font-size:20px;color:#3c5a2e"><use href="#t-disc"/></svg><div style="flex:1"><div style="font-size:14px">From install media</div><div class="ts">base, kernel, lib32</div></div><span class="badge b-ok">ready</span></div>
+    <div class="card" style="padding:14px 18px;margin-bottom:14px;display:flex;gap:12px;align-items:center"><svg class="tic" style="font-size:20px;color:#a02c2c"><use href="#t-cloud-download"/></svg><div style="flex:1"><div style="font-size:14px">From network mirror</div><div class="ts">src, ports · 890 MB, checksummed, resumes on failure</div></div><span class="badge b-i">download</span></div>
+    <div class="fld"><div class="lbl">Mirror <span class="badge b-n" style="margin-left:4px">auto — fastest of 6 probed</span></div><div style="font-family:ui-monospace,Consolas,monospace;font-size:14px">https://download.freebsd.org ▾</div></div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Installation source — pkgbase vs distribution sets, and origin and cost of everything.</figcaption>
+</figure>
+
+<h2>09 · Graphical environment</h2>
+<p>Desktop selection during install — the single biggest quality-of-life gap versus Linux installers, and cheap once the network step exists: it's <code>pkg install</code> into the target plus rc.conf wiring (SDDM/GDM, dbus). Real project logos (KDE, GNOME, Xfce — MIT-licensed single-path versions from the simple-icons set) rendered white on each project's brand color: recognizable at a glance but visually uniform, so no card shouts. MATE uses a placeholder leaf in the same treatment until a proper mark is sourced. Console-only is a first-class card, not a buried opt-out, and each choice shows its download cost. MATE and LXQt use placeholder glyphs in the same treatment until proper marks are sourced. Trademark note: shipping project logos in an official installer needs the usual permission round with each project.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Desktop<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t">Graphical environment</div>
+    <div class="s">Installed from packages over the network. You can always add more later.</div>
+    <div class="g3" style="grid-template-columns:repeat(4,1fr)">
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#26221e;font-family:ui-monospace,Consolas,monospace;font-size:13px;width:32px;height:32px">&gt;_</div><div class="tn" style="font-size:13px">None</div><div class="ts">Console only</div></div>
+      <div class="tile sel" style="padding:14px 10px"><div class="lg" style="background:#1d99f3;width:32px;height:32px"><svg width="19" height="19" fill="#fff"><use href="#i-kde"/></svg></div><div class="tn" style="color:#26221e;font-size:13px">KDE Plasma</div><div class="ts">~2.1 GB</div></div>
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#57606a;width:32px;height:32px"><svg width="19" height="19" fill="#fff"><use href="#i-gnome"/></svg></div><div class="tn" style="font-size:13px">GNOME</div><div class="ts">~2.4 GB</div></div>
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#2284b8;width:32px;height:32px"><span style="font-size:14px;font-weight:600">X</span></div><div class="tn" style="font-size:13px">Xfce</div><div class="ts">~900 MB</div></div>
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#87a556;width:32px;height:32px"><svg width="18" height="18" fill="#fff"><use href="#i-leaf"/></svg></div><div class="tn" style="font-size:13px">MATE</div><div class="ts">~850 MB</div></div>
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#0192d3;width:32px;height:32px"><svg class="tic" style="font-size:18px"><use href="#t-feather"/></svg></div><div class="tn" style="font-size:13px">LXQt</div><div class="ts">~600 MB</div></div>
+      <div class="tile" style="padding:14px 10px"><div class="lg" style="background:#8a6aa0;width:32px;height:32px"><svg class="tic" style="font-size:18px"><use href="#t-puzzle"/></svg></div><div class="tn" style="font-size:13px">Minimal X/Wayland</div><div class="ts">Pick your own WM</div></div>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Desktop — real logos, uniform treatment, console-only as an equal citizen.</figcaption>
+</figure>
+
+<h2>10 · Accounts</h2>
+<p>Only the root password is required. Creating a user is an explicit, optional action behind a real button — a deliberate rejection of the Debian-style forced user that gets created, used once, and deleted. The SSH-for-root toggle lives here because it's the first question a headless-server admin asks; it defaults off. The hint names <code>adduser(8)</code> so nobody fears this is the only chance.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Accounts<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b></b></div></div></div>
+  <div class="bd">
+    <div class="t"><svg class="tic"><use href="#t-lock"/></svg>Set the root password</div>
+    <div class="s">This is the only account the system needs.</div>
+    <div class="g2" style="margin-bottom:18px">
+      <div class="fld sel"><div class="lbl">Root password</div><div style="display:flex;justify-content:space-between;align-items:center">••••••••••<svg class="tic" style="font-size:15px;color:#9a948a"><use href="#t-eye"/></svg></div></div>
+      <div class="fld"><div class="lbl">Confirm</div><div class="ph">Repeat password</div></div>
+    </div>
+    <div class="opt" style="margin-bottom:20px"><span class="ck0"></span> Allow root login over SSH</div>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span class="ts">You can also run adduser(8) any time later.</span>
+      <span class="bs" style="padding:8px 18px;font-size:13px"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-plus"/></svg> Add a user account</span>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Accounts — root required, user creation an explicit optional button.</figcaption>
+</figure>
+
+<h2>11 · Time zone (variant B — split flow)</h2>
+<p>Kept for comparison: the traditional arrangement where welcome asks language/keymap and time zone is its own late step. If the combined location screen (02) is adopted, this screen disappears entirely and its ntpd checkbox is absorbed by the ntpd entry on the services screen — one fewer step, no lost information.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><span class="stp">Time zone</span></div>
+  <div class="bd">
+    <div class="t"><svg class="tic"><use href="#t-clock"/></svg>Time zone</div>
+    <div class="s">Guessed from your keymap and network — change it if we got it wrong.</div>
+    <div class="g2" style="margin-bottom:16px">
+      <div class="fld"><div class="lbl">Region</div><div>Europe ▾</div></div>
+      <div class="fld sel"><div class="lbl">Zone</div><div>Prague ▾</div></div>
+    </div>
+    <div class="card" style="padding:13px 18px;display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><span class="hdesc">Current time</span><span style="font-size:15px;font-family:ui-monospace,Consolas,monospace">Tue 2026-07-07 14:32 CEST</span></div>
+    <div class="opt"><span class="ck">✓</span> Keep clock synchronized over the network (ntpd)</div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Time zone — guessed defaults, verifiable live clock, NTP on by default.</figcaption>
+</figure>
+
+<h2>12 · Services</h2>
+<p>The four everyday services as cards with plain-language subtitles (sshd, ntpd, powerd, dumpdev — sensible defaults pre-checked; ntpd here is where clock synchronization from the location screen actually lives). The twelve hardening options collapse into a single expandable row with a "2 of 12" count: present and discoverable for operators, invisible noise for everyone else. Same accordion pattern as Development on screen 08 — one interaction model to learn, one widget to implement.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Services<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b></div></div></div>
+  <div class="bd">
+    <div class="t">Services at boot</div>
+    <div class="s">Start these automatically on the installed system.</div>
+    <div class="g2" style="margin-bottom:14px">
+      <div class="card" style="padding:13px 16px;display:flex;gap:10px;align-items:center"><span class="ck">✓</span><div><div>sshd</div><div class="ts">Remote access</div></div></div>
+      <div class="card" style="padding:13px 16px;display:flex;gap:10px;align-items:center"><span class="ck">✓</span><div><div>ntpd</div><div class="ts">Time sync</div></div></div>
+      <div class="card" style="padding:13px 16px;display:flex;gap:10px;align-items:center"><span class="ck0"></span><div><div style="color:#4a453e">powerd</div><div class="ts">CPU power management</div></div></div>
+      <div class="card" style="padding:13px 16px;display:flex;gap:10px;align-items:center"><span class="ck">✓</span><div><div>dumpdev</div><div class="ts">Kernel crash dumps</div></div></div>
+    </div>
+    <div class="card acc">
+      <div style="display:flex;gap:12px;align-items:center"><svg class="tic" style="font-size:18px;color:#9a948a"><use href="#t-shield"/></svg><div><div style="color:#4a453e">Security hardening</div><div class="ts">Hide other users' processes, randomize PIDs, disable core dumps…</div></div></div>
+      <span class="bs" style="padding:6px 14px;font-size:12px">2 of 12 <svg class="tic" style="font-size:12px;vertical-align:-1px"><use href="#t-chevron-down"/></svg></span>
+    </div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bp">Continue <svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-right"/></svg></span></div>
+</div>
+<figcaption>Services — everyday choices in the open, hardening behind a counted expander.</figcaption>
+</figure>
+
+<h2>13 · Summary</h2>
+<p>The last stop before anything irreversible. Every decision from the whole flow on one screen, each row selectable to jump back and change it. The warning box is the only red-tinted surface in the entire installer, reserving that alarm for the one moment it's true — and it repeats the disk's full identity (device, vendor and model, capacity, serial number), so on a multi-disk machine the user can physically verify the victim against the drive label. The commit button names it too: "Erase ada0 and install" — a user who clicks it cannot claim they weren't told. The footer carries a third, quieter button — "Save as install script…" — exporting every answer as a bsdinstall(8)-compatible <code>installerconfig</code> script: the graphical flow doubles as a script generator, so the second, third, and fortieth machine install unattended — and conversely the installer honors an existing script on boot, skipping straight to the summary.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><div class="stp">Summary<div class="segs"><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b><b class="f"></b></div></div></div>
+  <div class="bd">
+    <div class="t">Ready to install</div>
+    <div class="s" style="margin-bottom:16px">Review your choices. Select any row to change it.</div>
+    <div class="card" style="padding:11px 18px;margin-bottom:14px;display:flex;gap:12px;align-items:center;border-style:dashed"><svg class="tic" style="font-size:16px;color:#7a746a"><use href="#t-cloud-download"/></svg><span class="ts">Answers loaded from network — installerconfig for 3c:ec:ef:12:34:56 from pxe01.school.local. Review and confirm, or edit anything first.</span></div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="srow"><span class="mut"><svg class="tic"><use href="#t-database"/></svg>Disk</span><span>ada0 Samsung SSD 870 EVO — ZFS on root, GELI encrypted</span></div>
+      <div class="srow"><span class="mut"><svg class="tic"><use href="#t-device-desktop"/></svg>Drivers</span><span>i915kms, rtw88 — kept on installed system</span></div>
+      <div class="srow"><span class="mut"><svg class="tic"><use href="#t-world"/></svg>Network</span><span>em0 — DHCP · wlan0 — Chalupa, DHCP + static v6</span></div>
+      <div class="srow"><span class="mut"><svg class="tic"><use href="#t-apps"/></svg>Desktop</span><span>KDE Plasma (~2.1 GB download)</span></div>
+      <div class="srow"><span class="mut"><svg class="tic"><use href="#t-user"/></svg>Accounts</span><span>root only, SSH login disabled</span></div>
+    </div>
+    <div class="warn"><svg class="tic" style="font-size:18px"><use href="#t-alert-triangle"/></svg><span>All data will be erased on <strong>ada0 — Samsung SSD 870 EVO, 238 GB, serial S5Y1NG0N409762K</strong>. Check the serial against the drive label if in doubt. This is the last step where you can turn back.</span></div>
+  </div>
+  <div class="ft"><span class="bs"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-arrow-left"/></svg> Back</span><span class="bs" style="padding:9px 18px;font-size:13px"><svg class="tic" style="font-size:13px;vertical-align:-1px"><use href="#t-download"/></svg> Save as install script…</span><span class="bp" style="padding:10px 22px">Erase ada0 and install</span></div>
+</div>
+<figcaption>Summary — every choice editable, the destructive action named in full.</figcaption>
+</figure>
+
+<h2>14 · Installing</h2>
+<p>One honest progress bar with a file count and time estimate, plus a task checklist so a stall is diagnosable at a glance ("stuck on base.txz" beats a frozen percentage). No slideshow marketing — this screen redraws on a timer tick and dtrace-style extraction callbacks, nothing more.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><span class="stp">Installing</span></div>
+  <div class="bd" style="padding-top:44px;padding-bottom:36px">
+    <div class="t">Installing FreeBSD</div>
+    <div class="s" style="margin-bottom:30px">Extracting base.txz — 1,204 of 1,946 files</div>
+    <div class="pbar"><div class="pfill" style="width:62%"></div></div>
+    <div style="display:flex;justify-content:space-between;margin-top:10px;margin-bottom:28px" class="ts"><span>62%</span><span>about 2 minutes left</span></div>
+    <div class="hdesc" style="line-height:2">
+      <div><span style="color:#3c5a2e">✓</span> Checksums verified</div>
+      <div><span style="color:#3c5a2e">✓</span> Partitions created, ZFS pool zroot online</div>
+      <div><span style="color:#3c5a2e">✓</span> kernel.txz extracted</div>
+      <div><span style="color:#a02c2c">▸</span> base.txz</div>
+      <div style="color:#b3ada2">· lib32.txz &nbsp;·&nbsp; KDE Plasma packages</div>
+    </div>
+  </div>
+</div>
+<figcaption>Progress — one bar, one task list, no theater.</figcaption>
+</figure>
+
+<h2>15 · Done</h2>
+<p>Closes the loop the welcome screen opened — same centered composition. Two actions: reboot, or drop to a shell first for the people who want to tweak the new system before first boot.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><span class="stp">Done</span></div>
+  <div class="bd" style="text-align:center;padding:48px 48px 36px">
+    <div style="width:56px;height:56px;border-radius:50%;background:#e6ede2;margin:0 auto 16px;display:flex;align-items:center;justify-content:center"><svg class="tic" style="font-size:30px;color:#3c5a2e"><use href="#t-check"/></svg></div>
+    <div style="font-size:24px;margin-bottom:8px">Installation complete</div>
+    <div class="s" style="margin-bottom:28px">Remove the installation media, then reboot into your new system.</div>
+    <span class="bp" style="padding:11px 32px;margin-right:12px"><svg class="tic" style="font-size:14px;vertical-align:-2px"><use href="#t-refresh"/></svg> Reboot now</span>
+    <span class="bs" style="padding:11px 24px"><svg class="tic" style="font-size:14px;vertical-align:-2px"><use href="#t-terminal-2"/></svg> Open shell first</span>
+  </div>
+</div>
+<figcaption>Done — mirrors the welcome screen, shell access for the curious.</figcaption>
+</figure>
+
+<h2>Internationalization</h2>
+<p>The only translation system in FreeBSD base is catgets(3), the POSIX message-catalog API with gencat(1)-compiled <code>.msg</code> files. It works, costs nothing — and is why nothing gets translated: messages are addressed as set/number pairs rather than by their English text, there is no plural machinery, and no translator community works in the format. GNU gettext solves all of that but lives in ports as an (L)GPL dependency, which would undercut the installer's base-only premise. The plan therefore splits format from runtime: <strong>keep <code>.po</code> as the source format — where translators and the FreeBSD project's own Weblate instance already live — and replace the GNU runtime with a small BSD-licensed one.</strong></p>
+
+<h3>The .mo format is genuinely trivial</h3>
+<p>A compiled <code>.mo</code> catalog is just a string-lookup table: a 28-byte header (magic <code>0x950412de</code>, revision, string count N, and file offsets of two tables), followed by two parallel arrays of N (length, offset) pairs — the first for original strings, sorted bytewise, the second for their translations — and an optional precomputed hash table a reader is free to ignore. A complete reader is: map the file (or point at an embedded blob), sanity-check the header, binary-search the original-string table, return the translation at the same index. With bounds checking and the plural hook that lands around 200 lines of C, no allocations required. Plural entries add no format complexity: the original is stored as <code>msgid NUL msgid_plural</code>, the translation as all plural forms NUL-separated — the lookup stays identical, the caller just indexes into the result.</p>
+<p>The even simpler variant fits this installer better: skip runtime files entirely. A build step (a ~100-line Python script replacing msgfmt, avoiding GPL tools in the build too) parses each <code>.po</code> and emits a sorted C array compiled into the binary — the exact pipeline the fonts and logos already use. Selecting a language on screen 02 then means swapping one pointer and redrawing; fallback is automatic because keys are the English strings themselves. Per-language cost is a few tens of kilobytes.</p>
+
+<h3>Prior art: citrus libintl</h3>
+<p>None of this is speculative. NetBSD has shipped a BSD-licensed libintl for two decades — written from scratch as part of the Citrus project — that reads GNU <code>.mo</code> files with a gettext()-compatible API. It is the existence proof that the format is an interface, not a GPL contract: the file format isn't copyrightable, only GNU's implementation is. Importing a citrus-style libintl into FreeBSD base (or contributing a fresh minimal one) would be a valuable side effect of this project — it would let <em>other</em> base utilities grow translations for free, and it has been idly wished for on the lists for years.</p>
+
+<h3>Plural rules — the only real work</h3>
+<p>Every <code>.po</code> header carries a C-expression describing the language's plural selection, e.g. Czech: <code>nplurals=3; plural=(n==1) ? 0 : (n&gt;=2 &amp;&amp; n&lt;=4) ? 1 : 2;</code>. Two honest options. (a) Evaluate it: the expression grammar is tiny — integer arithmetic, comparisons, boolean ops, ternary — a recursive-descent evaluator is ~150 lines and handles every language Weblate will ever throw at it. (b) Hard-code a table of plural functions for the launch languages and grow it on demand. Option (a) is barely more work and never needs revisiting, so it wins. Czech is the useful forcing function here: with three forms ("1 soubor, 2 soubory, 5 souborů") it breaks every lazy <code>n == 1</code> assumption on day one — an installer developed against Czech is plural-correct for most of Europe by construction. English-side discipline matters too: every countable UI string ("N files extracted", "N devices without a driver") goes through the plural API from the start, because retrofitting is miserable.</p>
+
+<h3>Fonts and glyph coverage</h3>
+<p>Because the installer rasterizes text itself, translation coverage is bounded by the font atlas, not the catalog. The base-first answer: FreeBSD's vt(4) console font is a Terminus BSD Console derivative (SIL OFL), shipped in base with Latin, extended Latin, Cyrillic, and Greek coverage — which covers all of Europe, and with it the Americas, Australia, and most of Africa essentially for free. That makes the honest launch scope "every language writable in extended Latin, Cyrillic, or Greek". Scripts absent from base fonts — CJK, Armenian, Georgian, Ethiopic, Arabic (which also needs shaping, a different problem entirely) — are deliberately out of scope for the prototype and are a community-level discussion about what belongs in base, not something one installer should solve alone.</p>
+<p>One layer of honesty about these mockups: the HTML previews render in the viewer's system UI font (Segoe UI, Roboto, or similar) — a proportional face that does <em>not</em> exist in FreeBSD base, where console fonts are all monospace bitmaps. The real installer has two options: embrace Terminus everywhere (monospace aesthetic, pure base pedigree), or bundle one permissively-licensed proportional face rasterized into the atlas at build time — DejaVu Sans (Bitstream Vera license, no copyleft, strong Latin/Cyrillic/Greek coverage) is the natural candidate. The mockups' look assumes the second; the first would still work, just with a more terminal flavor. Decision for the prototype: bundle the proportional face first — it's what the mockups promise — and keep the pure-Terminus route open as a documented fallback; the proof render below shows it holds up, with an honest terminal accent. The language list on screen 02 must be generated from the intersection of two sets: what the font atlas can draw, and which installer catalogs actually exist — offering a language the font can't draw or that would silently fall back to English is worse than not offering it.</p>
+<p>There is a third set in play: system locales, which are far more numerous than installer translations will ever be. The two choices must be allowed to diverge. If the user picks, say, Slovak — a perfectly good system locale (<code>sk_SK.UTF-8</code>) with no installer catalog yet — the screen says so plainly and offers a second selector for the installation UI only: "Slovak isn't translated in the installer yet. Your system will use Slovak; choose a language for the installation itself." The installed system gets exactly what the user asked for, the installer runs in their second-best language instead of silently defaulting to English, and the warning doubles as a recruitment poster for the translation effort.</p>
+<figure>
+<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAoAAAAK8CAIAAADwF5miAAAkKklEQVR42u3dT4gt150f8GrTy9mEyEhgxJMR5hmjx4AXWrzF+IFAw9hBIWQhTDAPDAbDwOzmz8L2wjMLZ2Y3zICJwYwwQWgRQkTsYMHAsxdvoYXBtDAWHo/1UEQs5BBoQvdSWVxyU6k/p845daruqbqfD49H973VVaeqzj3f+p1bffvi448/bgCAdX3CIQAAAQwAAhgAEMAAIIABAAEMAAIYABDAACCAAQABDFCb7/393xz/DT4bvx4Hs2aXDgFAbb72x396DNHj16iAAVgviTuFrDxWAQOwtkMY9zM4JqQV0wIYgGIFcWSySt8KmYIG2H/dLH1VwAAsWxa3s3ZsyppzDODX7t1rf/vw6so5AJifwYP17uELFfC5B3AnetsPxsfwl17+wuGLH771k5nt+dLLX4hfyWG7Y8sPripp/akt7zxSdkOd9bdX3n7q+Pjgg0ARRbLzUCLL4DMN4MH0bT8bmcE/fOsnywXb5HbnB3nB9qy2/uMOdva0/W07jGUwFMndfml7fLyTpjG3QMvgMw3gcPqmZnBtzjZvBnf8VFdIsCeBmBwL15iFpe+ZVsCLipwyPT51fLA/sZw6mxqeko1c/yGx5k/kBtYztnKzxwC7DeCY8nd+ERwzZdqP4f6zY1OsSdsdW39gCje1ahx7Lzzm3eiYKeXBYC5ylQDAfirg5Yrp4svHBPmc5UuF4uR7vY23ewEEcCBFkiq2fkVYdvkKLyxqbjOAAN52BqvYSlXMSl6AgnwUJYVLbSENUEUF/PDqKvI+rJg7sA5TppGjfODu6Ob/n6A+3jwVnqrtbDewfMz6Vwuqse0G2pO9vPQFiHTx8ccfL72NggEMAPuwxhR0TLJKXwAE8NoZLH0BODdrTEG3+WtIAHCCAAYgvkoZc6hetrjwu7/4WczCdz/3+XoWXohfQwKAExDAACCAAUAAAwALcRMWAKiAAUAAAwACGAAEMAAggAFAAAMAAhgABDAAIIABQAADwNm4/B///Z8cBQBY2cXtzbWjAAArMwUNAAIYAAQwACCAAUAAAwACGAAEMAAggAFAAAMAAhgABDAACGAAQAADgAAGAAQwAAhgAEAAA4AABgAEMAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAAhgABDAACCAAQABDAACGAAo4XJDbf39F17oPPLzd96ZubY5a9ioCnc8qUnrt39yi0s0KWOd/RfI/JcJoAIGctI3/BSgAo5yuJA/28oVJiO2/7o4PPX7L7zgJQMqYGDBK9SYBwEVMOwhJIQcoAIGABXwugJ3muTdSjr/Fuuk9mS0P/6u1/6S7Ufmtyf8xnzg2clmZLe/+Fmb/JHJZhS5S7lI/wRUwKfP5pOMbqkD/eDyJ7zrdZd31Z7woM3vnz9/553UqzRABVxMeACKuQu0ePoGar5+e5Lan3rXa/9nJ/dx/vGMP0STIZHR/rx0zJsMmGx/kbuUM/qnchlUwDUG86mGqtT1B5Yfu+s1UA8t1P5ADm3o18ZOcuojz5f0BQG8T4YqdtY/dWmo365+DSnv7a56hqqM94areq+aJc6X9AUBLH0rav/P33nn+N7h4LPrH89DkwbfqxYD2edrTv902EEAr5peqTfRbLf9xzF9icp468ez5gxefyYDEMDJAVDwfqWY0uTkg2CR/S24O1JhhfMbPl95/dOJg01wE9b/G632UdidcPDt3Att/rnI+dpZ/wQEsDGO3fbPw5vxjhsI4HzhDyCMWX5bGZz0iUhjg2z8GF2wPf0ieOnyd4nTtNypn3++XCPC/lzc3lxvJX37g1HSQNb5qcGEKHVTdMZnI+e1P+kQhX92ZnsGfzDj45FjjvwS937n7W98+1PP15z+afIfVMCzjA0fqY9vpQ5e+hOyUrdV8/C9RNtO+AloGXdXqYNBBQwA7KsCBgABDAAIYAAQwACAAAYAAQwACGAAEMAAIIABAAEMAAIYABDAACCAAQABDAACGAAQwAAggAFAAAMAAhgAdu9yu03/y2/9xTe//Z3JZY5fTy6c14ZF17/CMRxs/+DjGTs7uZ45mxhbT6djtL89VX9IfXzO8TxJP4x5MRbpJ/0NTT6S0R/G2hNYbZH1j70u2s+WaicCeNVBoXhH3HpHH2t/YL/GXuRJ6+8Pl9nHM+mAn6o/ZBzn1Pbvsh/mXUz0Y6xg/0/aeur6x14XY22Iaaf0rZwp6GK23tHH2j/4+KEWcdIpPsqHV9XpeFVdBC+09ezVSl8VcH6fm5y6iVk+47p4ofZHzi91fmTsCjppPVscu7eY7klXMNu64EvqVyfshGPbyp5N6exLYD3hTaT25/nTP9JXAJd5IQWmbsLLdx4pPqZ31tneaGCKqb87GS+V1OOT1P7AfpU6PjGjT8z5GnxjrM4Li35TSx3nZuH3tiejpf9sUlUaOA6B/jn4fnB4E6lHpt8Px9YTc4jmjD8xBYb3fQXwUlfcc5aP7IuDa0i6CB27+WIrRVvx9xQnB4X571oFpsezL27mVxLhTJr/XuNglmd0+HrG6Mj3RPsZnHo5GC5zYw5jfz2pFyiTYTz4I6mvIwRwmSFvMswCyyddI5+q/QUroa3bwVCywi6Mvamx3ObiZ5sqv9wMXGfHjxv99QTeGhtL8exiI/JqTypvws5vwlq0CxYcAb/57e8c/602sMa8ob5yUFU4ZMy50brm6ZDU8nG5/rnm8Sl1Od55v6n9b2Z/Tr3pOnDngdskBTBK1ZPVOis38txqjqX39xzyY84xTH1znQrVOAUdmCma83jxwSLyJqbUgSZ7PTOXj7k5KOmmp9Tjn3G+km64XWGqf7A9pW52S71ZadGdWv91lNQfDl/k9YcVbkIs9TqaPDXmoit3cXtz7Si4uAZgZaagAeAELh2CnVW9x6+VvwA1MwUNACdgChoABDAACGAAQAADgAAGAAQwAAhgAEAAA4AABgAEMAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAAhgABDAAHBOLutv4hsv3neeAEj16tuPa27exe3NtegFQAwL4G76Pry60oEASPXavXs1Z3ClAXxIX9ELQJEYrjCDa7wJS/oCUMohTSp8T9Nd0AAggJW/AJxHEawCBuBc/O63TwQwAJw1AQyAIlgAA4AKGAAQwAAggAEAAQwAAhgAEMAAIIABAAEMAKdx6RAAJ/G/33/fQWj7vWefdRAE8H4c/g7zkT+yBKK38sMihgXw3qK3/aAYBkAAr5e+7WfjM/ju83c6j7z76yfxPxWzcHwzSq0tuwH9QzH2eP9H1ml8xoE6/shJDvLJz+z6zVP+Th4fRbAA3mf6ZmRwewC6+/ydu8/fCY9H7QF9cuGt6OzFZLh2Bu6aD8XxTEnfk/v3Dx4cv/7zR48qadKhJccvQADnp29eBm9iQN9KfmveJg7LSRxDrpLA+/NHjw6XBdIXAZzsmLLx2ZxUu7Rrwf405tj0ZvvbsWpycHY3fvnlBvclri0CU/1z9mvyOI+dx/Dy8e1MPe8Zb3kM/sj87YYnNgLrL5t8lWSwqEAAJ5e/7Rr34dVVZ4H5RfD8cWdsqnZwgEtafqEp38Fd7r/n3Z4GiA/Owfa3fzBpv/qpM3Z8+jsVXn7+8Z9c/3G1SetJLbuP6w/s+6IXXvEGZ6fbD3aScmz5Y0XbfqqT9O1vx2bFi7QHAbz/2jeQwRn1WWcAOu0sYvbWIyueyCF48AezgzOmqcWvjc5nNjh8PKtN37GAHHw8HKjx+Te2noLtQQCTOTonje9j1dJqY+vMvKnhNqXIHSyVvnnZH3/eC66/sy9j2w0fzzrTt6w5ySc1EcCcoIxLHYJPO2SXugV96fYXWX/ZmYaxyYw93dJfqih3EBDAo/pv8Za9D2tOsbKb3w+u+Vqkksw41V3xSdudXEwGq4YRwCHh26zCt2gtMerlLd+ZQsxefoUp7pjxemZ7Uo/nWGaktqe25SPPSMZ2489v+HguUWLWFnLeu6Wsi9ub66oa9MaL9+dEY1KN6zMpYX2BT8IK3Cpc8C7oyU2PbSJ1/TF3Uw/ySVhLOKTDS2++3jTNU8/cqaFJewvg+AyWvlBbACtJBfBZBfAO/x5wTLJKXwAE8NoZLH0BOLnd3gV9SFl/Dxh2zC1RCOCtlsLA+n7v2Wf9RcLw8XEQzsQnHAIAUAED51LkqYPVvgIYQN7A2kxBA4AABgABDAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAGfDZ0FPePs/fmX9jb74737QNM2f/PXrOziAf/tnX26a5lvf+xN9CZj07a/9rQoYABDAACCAAQABDAACGAAQwAAggAEAAQwAAhgABDAAIIABQAADAAIYAAQwABDHnyOccPjLgCdx+EN++3BWf2IMQAUMAAIYABDAACCAAUAAAwACGAAEMAAggAFAAAMAAhgA6uWjKAv43t//zeGLr/3xn7YfbH8buYbOSgIrH1u+v+b+Cg+PtFcyuZ6NnpHI/Rpcfh/Hp0g/TH38DI8z5Li9ua7q3z+88MI/vPDCx9vxH/7ur5Men1yy/e3gSgLLDy7cWeHx26T1bPeMTO7X2PL7OD7z+2Gp47Pv40z9DuHy/j9fvf/PV5XknSnopcy/kE+qXcItORQZpVYIgCnoU05pHh88fNGfmotMuzmh2Jm+C2fw+unbn10MTIlXMkW52lHqn7vjWwPHa6bAoZicCg70z6QdT51bru04gwDedvoOvrnbHi7His752woMWP2RusiFxULHLXVQbv940pvrY+lV2/EJ7NTgPo4tk9E/M87d4L0Im+iHIIDJGfVSx+jUgiNjhaUq6bGMWe6CKT4G8oI/+/iEz3sN/bBTWM/ph6WOMwjgM4rGk4x6S6fgolIr0UD1v1qD199ubadyhX54kuMMAnirlh4ii5SzFR6KM6xskvZxE+kbaKRSFeZwF/TGag6cd/0Q9uHi9ua6qga98eL9pmkeXl3VNlaOXfWH38vMu4M0767XyFF1tQ/iGFt/YLuDT2W0cxMfEBG+CzppvyZv1ovsKsv1wxMeZzh47d69pmleevP1pmmeeuaOAN5MAKMyAwRwWaagAUAAA4AAhhqYfwYEMAAggAFAAAMAAhgABDAAIIABQAADgAAGAAQwAAhgAEAAA4AABgAEMAAIYACg59IhiPHavXuTyzy8uopc293n77z76yftLwBQAZOTvvGLNU3z7q+f3H3+jvQFEMAUiNXUDB5M37vP3wnUzYd/a+5+9uY6Pxi/nlJbbB+x9lPtB9tPZRz5lc8FsDOmoAt4eHWVlNPtgTuyCFYupx6fziPtb1OP5GHGov9TY48DqIBXSt8m/Q3g479OFbXX0XzR/TphCvbPIIAKeFVJFfBYMh2G8n4lN/jsIXUGi+mxB8cqwvBKBls1Wdn3H++vIebio1S4qlMBAbzD8nfRcipwv3TMgzEBNrh86n3a/e2G9ytmzQuVtsfGSGVAAG87fZPK37Gy9YRVXZ2TqKXStx+3chcQwNtL3H7WZkw+p1aoBcvrfl0bqFxXaM/YMSkYk8dd1oEBAbzheveYwWUnn89T+C5lNxgD++Yu6FjHSvfh1VXe5PPKJeZY0bmVYIu/wfiEtyK7SgBUwCtlcLvwzbvzeXLqdeaYnvoeczi92s+GVxVYz+B+xdwCHf+Ltv0lJ49z/6nw45O/agyQ5OL25rqqBr3x4v2mpgnefsqGy19T0wB1VlBN07z05utN0zz1TBU3hZiCzjyL2b/4CwACeNpgRTuWvspfAATwshksfQGYw01YJTMYAFTAACCAAQABDAACGAAEMAAggAFAAAMAAhgABDAAIIABQAADAAIYAAQwAAhgAEAAA4AABgAEMAAIYABAAAOAAAYABDAACGAAEMAAgAAGAAEMAAhgABDAAIAABgABDAAIYAAQwMNefftx0zSv3bvn3ABQxCFTXnrzdQEMACrg+iiCAdh3+ds0zcXtzXWdh+yNF+8fvnh4daUDAZAXvZ30feqZOwJ4wu9+++QfX/myDgTAHJ3aVwDHZnDTNGIYgPnRW1X61h7AxwwGgJmqSt+m/rugazteAEjfs6iAlcIA7LKQ20wAA8Ce+CAOABDAACCAAQABDAACGAAQwAAggAEAAQwAAhgAEMAAIIAB4Gxc1t/Ejz78wHkCINUnn/6UAJ4Vvc8+91ndCIBU77/3y5pjuN6/hvTRhx+IXgDmx3CdGVzpe8DSF4Ainn3us3W+lVljAEtfAHafwe6CBgABrPwF4DyKYBUwAAhgABDAAIAABgABDAAIYAAQwACAAAYAAQwACGAAEMAAcDYu9717j3/64/a39//gD51yAATwetHbflAMA3By+5yCPqbv/T/4w/a/QDYHfOnlL7T/Rf5I54uknzqJ9tbH2h9/BJbb336TNnF4AfZfAQfK3MODj3/648c//XFSHfzDt37SHsfb344tfxjuJ5dMWu1qxtp/fLxI+tazvwACeMH0bcdwRgZnZNiiy6+QwZtYvxQHBPDZ6dRw7W/bZeLgg/2qOj5LDhua3MTYdsNPBdYTbtJy+zvZzv56Apvun6/AeQQQwMXK3xWK4MCAHng89d3iwdQZXH/gKqEfihmBtPT+jrVzbD0xCSplAQG8mWI3qSKcLL9mylun1HEcAAG8MYdKa9OjdlL7U++0quoG47H5+SZ96htAAMvgVWu+Pd1B1p8SVwEDNfBRlPml1VaqQ3lT5DwCqIBHxd9alf2RWO06eGwcD0yBhkN6ZlJOTr12nspo/2A7l97fQF4OrifmFuiY8wiwqIvbm+uqGvTRhx88+9xns388Mll9JiXAuXn/vV9+8ulP1dOevU1BHz/rSvoCoAJerwJuR2w/ZcceB0AFLIALBHC4CJa+AAL45Hb7a0iDc9GiFwABvF4MA0Bt/B4wAAhgABDAAIAABgABDAAIYAAQwACAAAYAAQwACGAAEMAAIIBP5ZNPf+r9937pxABQUG1/CkkFDAACWBEMwHmUv/VWwDIYgB2nb9M0F7c319UetY8+/KBpmmef+6wOBEBG9B4qujqbV3UAt2MYAJJUG72bCWAA2B93QQOAAAYAAQwACGAAEMAAgAAGAAEMAAhgABDAAIAABgABDAACGAAQwAAggAEAAQwAAhgAEMAAIIABAAEMAAIYAAQwACCAAUAAAwACGAAEMAAggAFAAAMAAhgABDAACGAAYGmX1bbsjRfvOz2wYy//t//sILCOf/Evn66wVRe3N9eiFxDDiOGVmYIGAAGs/IUz89Yf/RsHgXX8r//5oQAGABUwACCAAUAAAwACGAAEMACwnwB+9e3HzgqcDx/EwWp8EAcAUOVHUR74RA5Q+8Iua9/aAxgAdswUNAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAAhgABDA/9dffusv2v/mrCdv00W2Fb+eOftY5GjXefbHukTSSVxz7ya3VbAxg6tadGeTVl7k9Vt2p2rr59A0zWWdzfrmt7/TfuW0v116u16op03f/rnuPBjuD8dn1+w22bu2ofVnt6S2EwECeG/6Q4xB5yQRcryEOnxRz1ko25L1+9upjqTXEQK4ojG6/8rs16yDT3WuyuNf4ZNX9McRP/BIxn5FPh6zv+GNdlo7tr+B41zVELx0q1L7W+B4jvWr8Hlcp7/19yty/UnHP9ypBrcbaGS430b2cxDACUEYeBWNPVX2hdefuE6dyk5q51iDUweU1KnaFUaryQuI+O0uN55m9LeCm1iuvwUanP3WTMxB6Gy90/8Ht7toP4dzD+CkSi5vdN5cxb+a9uRtzJuy8S2PHIsDMw3LjaEZK1+uPUuf93X6lcyDTQZwxht42bVRtWE81s5OWbDEvrTfSc07zsVH3qT+sMLQX2ripH+hs3T/zOhX0hfOKIBTM/jcXu0xU9ZFRs9K3ifL2+6i71zusr+VOtfSF2J8ovLhIPL3Pr3aI9ModfRsn4KtpO9h+cP/S/xeWcHjcGjezjqw1yNsvgLu18HxU6/hu0kDg/Lh8f6dNamD+OB6ItNxsp1jO5s3hdj+qdR3dov/ak3q+Y1Z29I3i83pb3OuO7P7W2q/mtmf55yCIvs11s/90j8nd3F7c+0ozL/Sd9XP0gWi/qZwZ2d8FjQAqIA3eNV8+MK1MzH9ZGZX0d/qPC8ggAFgM0xBA4AABgABDAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAAIYABDAACCAAQABDAACGAAQwAAggAEAAQwAAhgABDAAIIABQAADAAIYALbosv4mPnnzR84TAKnuvPJFATwrep978EA3AiDVe2/+qOYYvri9ua42fUUvAHNj+NGjOjO40veApS8ARTz34EGdb2XWGMDSF4DdZ7C7oAFAACt/ATiPIlgFDAACGAAEMAAggAFAAAMAAhgABDAAMOHyfHb1r+7fP3zxjcePnXgAVMDrpe8heo9JDAACeGNldP/b49dzAn7li4PIzW3ukiWmwX91//7x35w1j60n9fGkdrYfDPTJpc/sdq9lXYVTg7OYgm6Xv994/PgwZhWfiD6suTHFvZEu0T5Nkf2hv9jYelIfz2hn4PEluveOzz6ogPfgG48fe2EbtWvohyq88PFxEFABr13+toen4uNpZ8g7rrz9eKdqiX98bOWB9US2M3K7/cOYtN2F2j+2npjlJ39wzlC+0BC/xGrHzvtYhZ3af1JnGvpdpb/F1NfL5OuxYP8EAVxLeZQxFVnq8Zh2BsLsOGM/ttrUgbVI+8eWT92vziNF6sXBlXfa0NnWnAG91HqK9J+8Kf3411HnLE/2n0BjFn19gQAOlb8zi+D2G2wFX42lBuKCFfxuthtYvuAZDF+jZL8HHM5ywTDZHwJXRSv3czjHCjgwSVjwpRWobBZ9AQcqv0XXs5XtBpZfOn2X6Ma7D4PUGYJwf4i5aW6dfg5nF8CRv4uyRBU7NoVF/VdmRdLXXGXx11GFV0Uw027vgo75jaC8qmKJe7hcWW+uOKt5lJc96xwBL1tUwDVW25M33ZS6GSd1In1s+fB62s+2f516oVQr2P7IxyOP/+Cv2A6e+lLnPfKtjTlVY0w7s49n6vkN3I2c2n9izkvx/glJLm5vrqtq0JM3f/TcgwcrlL95CwOwUe89enTnlS/W0x4fxAEAAriE1IrWX2gAQAADwFnY201Yc/4kkXtHAVABZyr1mXwAoAKWowCogAEAAQwAAhgAEMAAIIABAAEMAAK45c4rX3zv0SMnBoCCavtLDCpgABDAimAAzqP8rbcClsEA7Dh9m6a5uL25rvaoPXnzR03TPPfggQ4EQEb0Hiq6OptXdQC3YxgAklQbvZsJYADYH3dBA4AABgABDAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAAIYABDAACCAAQABDAACGAAQwAAggAEAAQwAAhgABDAAIIABQAADAAIYAAQwACCAAaBWl/U38clvfuU8xbjz6c84CLC+N1687yDU6dW3H9fcvIvbm+vKo/fu5z6vG8V49xc/E8MgetlKDNcbwE9+8yvRmxfDMhikL/VncKXvAUvfbHc/93mT9iB9qf981RjA0lcGg9Gc3Z81d0EDgABW/iqCQSHFeZw7FTAA5+J3v30igAHgrAlgABTBAhgAVMAAgAAGgP24dAiapvnSy1/oPPLDt34y+SOHZY5f9J8C6Ht4ddV55LV79yaXDy+TtOnX7t0ruM7lWiuAz0I/QWN+5LCYrAUyHCPq4dXVw6urdRLrEL0yUgDvLbYBNhT8COClZM8Dt3+wUwq3V9h+qr+84hjI0JmdHgzL/jRy+6cOPzK2nqTHO4Vy+9vA8v2FI3f8DK8M9hnARdJ3MHQH3/c9fjv2rjBAZPqGp6b7wTYYdZ0FDusZW3/MdgNl9HH5wdhO2v1zy+AdBvCh+gwUr8VjG2BOsRsZPGPZ1n+kf59XOERnVuqlVnJuGbzDAD7cHpUapak/EnOjFkCp/EtN37Hp5aQWDlbJpdbPPqegUzM4I7DVysDKgb3m/dIrX4Kc543Zu/0gDgEJ7LJoLlVxHn8fKXKLS6fjGd6EdXF7c11Vg07y94DHPogj9S7o/rMnvA549xc/u/PpzxizoKz5f1M2kGdJdyPHr6fJvTu6/dTgg+EfqTBWX3rz9aZpnnrmjgCuJYADwbzdSloAQ50BjAA+8FnQACCAAUAA404uAAQwAAhgAEAAA4AABgAEMAAIYACgxgC+8+nPvPuLnzkxM/kYLFjIq28/dhA26vAxWAIYAFTAimDlL6AIVv4KYBksfUEGs1D6VvKXGJoK/xpS25Pf/Kppmnr+OFL90Xu4dnEoYAW/++2Tf3zly47D5mpfAZwcw8RMGzgIsHIGN00jhrcSvVWl7zYCGKDyDGYTqkrfxl3QAHsa09nQmVIBAyiFRa8ABoDzYAoaAAQwAAhgAEAAA4AABgAEMAAIYABAAAOAAAYABDAACGAAEMAAgAAGAAEMAAhgABDAAIAABgABDAAIYAAQwAAggAEAAQwAAhgAEMAAIIABgCiXtTXoow8/cFYAWMInn/5UPY25uL25dkoAYGWmoAFAAAOAAAYABDAACGAAQAADgAAGAAQwAAhgAEAAA4AABgABDAAIYAAQwACAAAYAAQwATLusrUH/9l//q/6D/+m//NclNrTEauN3rb319lPHxwcfjN/Emnt32O78Lea1f/BUHldV9jicZ/+cc97jd2T+eRzrP6d6XcDGArgdP/t7qXQGhcO3nT1tf5t0NALrWWG/BpNpTuREtn9wu8vt+xn2z6XPe6nzONZ/Tvi6gLDznYKu9kU42LCCI92ejNVMOxhhzyokdnweYUsVcPxlcqcW6TzVj6v+lFTn5T02BRe4gs6YtTtVNTO4XzHLNzNmxYtM/cXMECyUAfrn/PNe/GpjbH/HViLFEcDlh8jOQNN/mXUmoDoD9+SbeZMjcsaQPTiQ9Ufn1Y5bzJRdzHpStzs2UAaOT7htSwS//lnqvJe9oAn3h/B7xqpqBPCy1d5W2jkZhOcmfKGQdJ9XamAE6k79s87Xy9jJClz0SF8E8NwxuqrRapd3Vxbcr028b51UW+uf+7i8AwG8+UqiSMWw0NAwZ7WlKqFS+5U6Ba1/1lnRFu/bk/P80pea+SAO1+9b2vfl7gY3QO+1P0hfVMBlhsiyU6ORr8yxF3n2Bxd0lg/sV9KnEIRvYopv59h+TbazczxTtxtof6Cqa39xvBv2JFOvZ9s/w+c9fn8jz+NYf4h5HbnYoioXtzfXjgIArMwUNAAIYAAQwACAAAYAAQwACGAAEMAAgAAGAAEMAJxLAP/g+989h/0K7OYPvv/d7IMQ/4Px7amzMyzU4MPBb/9bdP1jT4UfzDt0x0cGVxVef3a/2tzgUGoTSetJXXjRRu51BJ7vcvd7+IPvf/crX/36me/XV7769aVfA1s/zou2f+kj017/cUc6e9T+9vhF/F4PLnnsV/2nSh1P/Wqd/rno+HBY/y7HYRXwicc++7WP47z70WFwByNH3sDo+ZWvfn1szc7LCY9DheODOnifFXDnvHau+scuzyc7R389kT07sKo11xNzyTm2nph5pNTjnH08xzYdqPDGlh9rbb894YM/tt2MmmbwUJQ6bmu+7lLbH9+v8vrJ5PlK6g+B85XxuihyPCf7f8y4V2R8mDye7DmAm5EpuLFkHRsxO8P64JRdzIAbeFUUWU9MeyJTIXLqMu84N+lTo9lXEhnnd2z547eB/pCdVeFNTwZGzAXH2EkpPiCm9s+8fpXdTyJfX/H9YbJrxb8uir/eY8rNma+jyRfC/JeJAK6unK32Yn9OEsxfz+TtLdkX3Sx9gbhExy4SYKv1z6Vfd4NpVCQe1hmIljueCODTd/HUyiBw5Z6aghkvpJgr9Owpr4z9OkmXSDpfGZVfbfs+1p4Kz1FS/5yz5sj3qsNdov4L0/jjmXphUWpGZOmZFQF8XhXJEpVBzFTVEjX0XmeBMqbgspffTcW8QjeoradN3g+R8dbMadO3znFvnZmVc+CDOOp9FWWvxw2HlO1jRd5TrGEfa35pZBzPw+5s4kTI6T1XwOG79cJzWXl3NMS357iJ+VOjg+sJtLlzk07/zo6xd9zz9jdvNE+9G3xyMA2f3/ZP5Z2XdX5pcnJ/J29oilk+9VfJw+9Nhvtn6nGbuXzkrs3vD6VeF3Ne7zHbnbxbOzw+hH/FIHA8pW/Axe3NtYoTEw8AKzMFDQAncOkQsOmq9/i18hfYlj1MQQPA5piCBgABDAACGAAQwAAggAEAAQwAAhgAEMAAIIABAAEMAAIYAAQwACCAAUAAAwACGAAEMAAggAFAAAMAAhgABDAACGAAQAADgAAGAAQwAAhgAEAAA4AABgAEMAAIYAAQwACAAAYAAQwAlPB/ABoMfH8J7L6hAAAAAElFTkSuQmCC" alt="Installer UI elements rendered with FreeBSD base console fonts" style="display:block;margin:0 auto;max-width:100%;border:1px solid #d8d5cd;border-radius:6px">
+<figcaption>Proof render — UI elements drawn pixel-by-pixel with fonts from FreeBSD base: Terminus BSD Console 8×16 (the vt(4) kernel default) for body text, Terminus Bold 16×32 for the heading. Czech diacritics, arrows, and the interpunct all come from the base fonts' own coverage. Produced by a bitmap compositor using only filled rectangles, rounded-corner spans, and glyph blits — the exact primitive set the real renderer will have.</figcaption>
+</figure>
+
+<h2>Zero-touch and mass deployment</h2>
+<p>The script story scales past "save my answers". Because the installer both generates and honors <code>installerconfig</code>, the network-boot case composes from existing FreeBSD pieces: the machine PXE-boots (or UEFI-HTTP-boots) the installer image from the deployment server, and the installer then hunts for its configuration in a fixed order — a kernel environment variable set by the loader, a DHCP-supplied URL, then a URL template on the config server tried with progressively less specific names: by MAC (<code>installerconfig-3c-ec-ef-12-34-56</code>), by product serial, then a catch-all default — the same convention PXELINUX taught every lab admin decades ago.</p>
+<p>What happens next is one policy knob in the config itself. <em>Review mode</em> boots straight to the summary screen, every answer prefilled and marked as network-loaded (see the summary figure), waiting for a human to press the one button — right for a technician walking a row of machines. <em>Auto mode</em> confirms by itself after a visible countdown and reports progress to a syslog server or HTTP webhook — right for the forty-seat school lab where the configs were generated from a spreadsheet of MACs and hostnames by a fifty-line script. Per-machine differences (hostname, static address, disk layout by machine class) are just fields in the generated files; everything else is identical. The graphical installer's role in this story is mostly to get out of the way — but its summary screen is what makes the semi-attended variant humane, because the technician sees exactly what this machine is about to become before it happens.</p>
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><span class="stp">Network install</span></div>
+  <div class="bd">
+    <div class="t">Unattended installation</div>
+    <div class="s" style="margin-bottom:20px">Configuration for this machine was loaded from pxe01.school.local.</div>
+    <div class="card" style="overflow:hidden;margin-bottom:16px;font-size:13px">
+      <div class="srow"><span class="mut">This machine</span><span style="font-family:ui-monospace,Consolas,monospace">3c:ec:ef:12:34:56 → lab-ucebna2-07</span></div>
+      <div class="srow"><span class="mut">Disk</span><span>ada0 — Kingston A400, 240 GB · <span style="color:#7c2222">will be erased</span></span></div>
+      <div class="srow"><span class="mut">System</span><span>FreeBSD 15.0 · pkgbase · Xfce · cs_CZ.UTF-8</span></div>
+    </div>
+    <div class="card sel" style="padding:16px 20px;margin-bottom:8px;display:flex;align-items:center;gap:16px">
+      <span style="font-size:26px;font-family:ui-monospace,Consolas,monospace;color:#a02c2c;min-width:44px;text-align:center">7</span>
+      <div style="flex:1">
+        <div style="font-size:14px;margin-bottom:6px">Installation starts automatically</div>
+        <div class="pbar" style="height:6px"><div class="pfill" style="width:30%;height:6px"></div></div>
+      </div>
+    </div>
+    <div class="ts">Press any key to pause the countdown.</div>
+  </div>
+  <div class="ft"><span style="font-size:13px" class="mut">Cancel — boot from local disk</span><span><span class="bs" style="padding:9px 20px;margin-right:10px">Review settings…</span><span class="bp" style="padding:9px 24px">Install now</span></span></div>
+</div>
+<figcaption>Auto mode — machine identity, the one destructive fact, and a pausable countdown.</figcaption>
+</figure>
+
+<figure>
+<div class="frame">
+  <div class="hd"><div class="hl"><svg width="16" height="16" fill="#a02c2c"><use href="#i-bsd"/></svg>FreeBSD installer</div><span class="stp">Network install · Done</span></div>
+  <div class="bd" style="text-align:center;padding:44px 48px 36px">
+    <div style="width:52px;height:52px;border-radius:50%;background:#e6ede2;margin:0 auto 14px;display:flex;align-items:center;justify-content:center"><svg class="tic" style="font-size:28px;color:#3c5a2e"><use href="#t-check"/></svg></div>
+    <div style="font-size:22px;margin-bottom:6px">lab-ucebna2-07 installed</div>
+    <div class="hdesc" style="margin-bottom:6px">Result reported to deploy.school.local · 14 min 12 s · no warnings</div>
+    <div style="font-size:13px" class="mut">Rebooting into the new system in 5 seconds…</div>
+  </div>
+</div>
+<figcaption>Auto mode, finished — hostname as the headline, result reported, reboot self-timed.</figcaption>
+</figure>
+<p>Design notes on the countdown screen: it shows only what a passing technician needs — which machine this is (MAC and assigned hostname), the one destructive fact (which disk dies, with model), and how to interrupt. Any key pauses; "Review settings…" opens the ordinary summary in review mode; cancel falls back to local boot. The countdown card reuses the selected-card accent, making it the obvious focal point on a screen someone may glance at from two meters away. The completion screen leads with the hostname — in a room of forty identical boxes, "which one is this" is the only question — and reports success or warnings to the deployment server before rebooting itself.</p>
+
+<h2>Parity with bsdinstall</h2>
+<p>A checklist against everything the current installer can do, so nothing is silently dropped in the name of polish. Covered by design: keymap/language (02), hostname (04 — asked even with no NIC), network including wireless with WPA and regulatory domain (04–06), guided UFS and ZFS with multi-disk topologies, pool options and GELI (07, 07b), manual gpart partitioning (07c), distribution sets and pkgbase (08, 08b), fetching missing sets from a mirror (08b), root password and optional users (10), time zone and UTC/localtime CMOS handling (02), services and hardening options (12), crash-dump device (12), final-stage shell access (15), live system and rescue shell (01), and scripted installs (13 — both generating and honoring <code>installerconfig</code>).</p>
+<p>Consciously beyond bsdinstall: driver detection with opt-in kmod loading (03), resolution switching (03b), desktop environment installation (09), and the unmatched-devices report (03). Consciously not replicated: the ncurses aesthetic.</p>
+
+<h2>How we got here — decision log</h2>
+<p><strong>vgl(3) was ruled out early.</strong> It only works on deprecated sc(4); vt(4) never implemented its mode-setting interface. Instead: fbio + mmap + <code>KDSETMODE</code>, the scfb approach. A vt/fbio backend for libvgl remains a worthwhile upstream contribution — it would remove the last practical reason to keep sc(4) alive.</p>
+<p><strong>Fixed mode, embraced.</strong> Runtime mode switching would require KMS drivers that live in ports, not base. Rather than fight this, the design targets the loader-set mode and offers drm-kmod as an opt-in (screen 02), placed before disk writes so a driver hang costs nothing.</p>
+<p><strong>Style evolved through three drafts.</strong> Draft one was a period-correct beige dialog (rejected: cramped, joyless). Draft two went airy with rounded cards and soft shadows once we established both are cheap in software (corner span tables, precomputed blur kernels). Draft three squared off badges and bars that read as too web-like, swapped abstract DE icons for real logos, made the GPU icon a monitor, and turned implicit actions (add user) into explicit buttons.</p>
+<p><strong>Structural choices:</strong> one question per screen instead of bsdinstall's modal maze; a single location choice prefilling time zone, language, and keymap (with "auto" badges and a split-flow variant kept for comparison); a nine-segment progress strip in every header; root-only accounts with optional user creation; developer distribution sets and hardening options behind counted accordions; every download labeled with source and size; disks identified by vendor, model, capacity, and serial at selection time and again in the final warning; every destructive or network action named on its button.</p>
+<p><strong>Assets:</strong> all images (FreeBSD sphere, DE logos, icon glyphs) are compiled into the binary as raw alpha bitmaps at build time — no runtime decoders. Icon set: Tabler (MIT). DE logos: simple-icons single-path versions (the set is CC0; the marks themselves remain each project's trademark and need permission for official use). If runtime image loading is ever needed, the plan is a small PNG-subset decoder (~500 lines) over base libz, or QOI-converted assets.</p>
+<p class="meta" style="margin-top:24px">This document renders each screen in HTML for review convenience; the layouts intentionally use only constructs (solid fills, rounded rects, alpha-blended bitmaps, two font sizes per screen) that map one-to-one onto the planned framebuffer renderer. Icons load from a CDN — with no network they degrade to blank squares, everything else is self-contained.</p>
+
+</div>
+</body>
+</html>

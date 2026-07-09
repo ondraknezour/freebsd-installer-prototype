@@ -1,0 +1,665 @@
+/*
+ * render.c — portable software renderer for the FreeBSD installer prototype.
+ * BSD-2-Clause.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "render.h"
+#include "font8.h"      /* Terminus 8x16 — mono + licensing fallback */
+#include "dejavu.h"     /* DejaVu Sans — primary UI face */
+#include "logo.h"
+
+/* ---------------- pixels ---------------- */
+static inline void put(surface *s, int x, int y, uint32_t rgb)
+{
+	if ((unsigned)x < (unsigned)s->w && (unsigned)y < (unsigned)s->h)
+		s->px[(size_t)y * s->stride + x] = rgb;
+}
+
+static inline void put_a(surface *s, int x, int y, uint32_t rgb, uint8_t a)
+{
+	uint32_t d, r, g, b;
+
+	if ((unsigned)x >= (unsigned)s->w || (unsigned)y >= (unsigned)s->h)
+		return;
+	if (a == 0)
+		return;
+	if (a == 255) { s->px[(size_t)y * s->stride + x] = rgb; return; }
+	d = s->px[(size_t)y * s->stride + x];
+	r = (((rgb >> 16 & 0xff) * a) + ((d >> 16 & 0xff) * (255 - a))) / 255;
+	g = (((rgb >>  8 & 0xff) * a) + ((d >>  8 & 0xff) * (255 - a))) / 255;
+	b = (((rgb       & 0xff) * a) + ((d       & 0xff) * (255 - a))) / 255;
+	s->px[(size_t)y * s->stride + x] = r << 16 | g << 8 | b;
+}
+
+void fill(surface *s, uint32_t rgb) { rect(s, 0, 0, s->w, s->h, rgb); }
+
+void rect(surface *s, int x, int y, int w, int h, uint32_t rgb)
+{
+	int i, j;
+	for (j = 0; j < h; j++)
+		for (i = 0; i < w; i++)
+			put(s, x + i, y + j, rgb);
+}
+
+void rect_a(surface *s, int x, int y, int w, int h, uint32_t rgb, uint8_t a)
+{
+	int i, j;
+	for (j = 0; j < h; j++)
+		for (i = 0; i < w; i++)
+			put_a(s, x + i, y + j, rgb, a);
+}
+
+static int corner_inset(int r, int dy)
+{
+	int dx = 0;
+	while (dx < r && (r - dx) * (r - dx) + (r - dy) * (r - dy) > r * r)
+		dx++;
+	return dx;
+}
+
+void rrect_a(surface *s, int x, int y, int w, int h, int r, uint32_t rgb, uint8_t a)
+{
+	int j, ins;
+
+	if (r > w / 2) r = w / 2;
+	if (r > h / 2) r = h / 2;
+	for (j = 0; j < h; j++) {
+		ins = 0;
+		if (j < r) ins = corner_inset(r, j + 1);
+		else if (j >= h - r) ins = corner_inset(r, h - j);
+		if (a == 255)
+			rect(s, x + ins, y + j, w - 2 * ins, 1, rgb);
+		else
+			rect_a(s, x + ins, y + j, w - 2 * ins, 1, rgb, a);
+	}
+}
+
+void rrect(surface *s, int x, int y, int w, int h, int r, uint32_t rgb)
+{
+	rrect_a(s, x, y, w, h, r, rgb, 255);
+}
+
+void rrect_line(surface *s, int x, int y, int w, int h, int r, int t, uint32_t rgb)
+{
+	int j, ins, ins2;
+
+	if (r > w / 2) r = w / 2;
+	if (r > h / 2) r = h / 2;
+	for (j = 0; j < h; j++) {
+		ins = 0;
+		if (j < r) ins = corner_inset(r, j + 1);
+		else if (j >= h - r) ins = corner_inset(r, h - j);
+		if (j < t || j >= h - t) {
+			rect(s, x + ins, y + j, w - 2 * ins, 1, rgb);
+			continue;
+		}
+		ins2 = 0;
+		if (j < r) ins2 = corner_inset(r > t ? r - t : 1, j + 1 - t);
+		else if (j >= h - r) ins2 = corner_inset(r > t ? r - t : 1, h - t - j);
+		if (ins2 < ins) ins2 = ins;
+		rect(s, x + ins, y + j, t + (ins2 - ins), 1, rgb);
+		rect(s, x + w - ins - t - (ins2 - ins), y + j, t + (ins2 - ins), 1, rgb);
+	}
+}
+
+void circle(surface *s, int cx, int cy, int r, uint32_t rgb)
+{
+	int x, y;
+	for (y = -r; y <= r; y++)
+		for (x = -r; x <= r; x++)
+			if (x * x + y * y <= r * r)
+				put(s, cx + x, cy + y, rgb);
+}
+
+void ring(surface *s, int cx, int cy, int r, int t, uint32_t rgb)
+{
+	int x, y, d, ri = r - t;
+	for (y = -r; y <= r; y++)
+		for (x = -r; x <= r; x++) {
+			d = x * x + y * y;
+			if (d <= r * r && d > ri * ri)
+				put(s, cx + x, cy + y, rgb);
+		}
+}
+
+static void alpha_blit(surface *s, int x, int y, const uint8_t *a,
+    int w, int h, uint32_t rgb)
+{
+	int i, j;
+	for (j = 0; j < h; j++)
+		for (i = 0; i < w; i++)
+			put_a(s, x + i, y + j, rgb, a[(size_t)j * w + i]);
+}
+
+/* ---------------- UTF-8 ---------------- */
+static const char *u8_next(const char *p, uint32_t *cp)
+{
+	unsigned char c = (unsigned char)*p;
+
+	if (c < 0x80) { *cp = c; return p + 1; }
+	if ((c & 0xe0) == 0xc0) { *cp = (c & 0x1f) << 6 | (p[1] & 0x3f); return p + 2; }
+	if ((c & 0xf0) == 0xe0) { *cp = (c & 0x0f) << 12 | (p[1] & 0x3f) << 6 | (p[2] & 0x3f); return p + 3; }
+	*cp = (c & 0x07) << 18 | (p[1] & 0x3f) << 12 | (p[2] & 0x3f) << 6 | (p[3] & 0x3f);
+	return p + 4;
+}
+
+/* ---------------- Terminus 8x16 (mono / fallback) ---------------- */
+static const uint8_t *glyph8(uint32_t cp, int bold)
+{
+	int i;
+
+	if (bold) {
+		for (i = 0; i < FONT8_MAP_BOLD_N; i++)
+			if (cp >= font8_map_bold[i].src &&
+			    cp <= font8_map_bold[i].src + font8_map_bold[i].len)
+				return &font8_bytes[(font8_map_bold[i].dst +
+				    cp - font8_map_bold[i].src) * 16];
+	}
+	for (i = 0; i < FONT8_MAP_NORMAL_N; i++)
+		if (cp >= font8_map_normal[i].src &&
+		    cp <= font8_map_normal[i].src + font8_map_normal[i].len)
+			return &font8_bytes[(font8_map_normal[i].dst +
+			    cp - font8_map_normal[i].src) * 16];
+	return NULL;
+}
+
+int text8(surface *s, int x, int y, const char *utf8, uint32_t rgb, int bold)
+{
+	uint32_t cp;
+	const uint8_t *g;
+	int row, col;
+
+	while (*utf8) {
+		utf8 = u8_next(utf8, &cp);
+		g = glyph8(cp, bold);
+		if (g == NULL)
+			g = glyph8('?', 0);
+		for (row = 0; row < 16; row++)
+			for (col = 0; col < 8; col++)
+				if (g[row] & (0x80 >> col))
+					put(s, x + col, y + row, rgb);
+		x += 8;
+	}
+	return x;
+}
+
+int text8_width(const char *utf8)
+{
+	uint32_t cp;
+	int n = 0;
+	while (*utf8) { utf8 = u8_next(utf8, &cp); n++; }
+	return n * 8;
+}
+
+/* ---------------- DejaVu proportional ---------------- */
+static const struct {
+	const pglyph *g; const uint8_t *a; int n, lh;
+} pf[4] = {
+	{ pf_sm_g,  pf_sm_a,  PF_SM_N,  PF_SM_LH  },
+	{ pf_md_g,  pf_md_a,  PF_MD_N,  PF_MD_LH  },
+	{ pf_lg_g,  pf_lg_a,  PF_LG_N,  PF_LG_LH  },
+	{ pf_smb_g, pf_smb_a, PF_SMB_N, PF_SMB_LH },
+};
+
+static const pglyph *pglyph_find(int f, uint32_t cp)
+{
+	int lo = 0, hi = pf[f].n - 1, mid;
+
+	while (lo <= hi) {
+		mid = (lo + hi) / 2;
+		if (pf[f].g[mid].cp == cp)
+			return &pf[f].g[mid];
+		if (pf[f].g[mid].cp < cp)
+			lo = mid + 1;
+		else
+			hi = mid - 1;
+	}
+	return NULL;
+}
+
+int ptext(surface *s, int x, int y, int f, const char *utf8, uint32_t rgb)
+{
+	uint32_t cp;
+	const pglyph *g;
+
+	while (*utf8) {
+		utf8 = u8_next(utf8, &cp);
+		g = pglyph_find(f, cp);
+		if (g == NULL)
+			g = pglyph_find(f, '?');
+		alpha_blit(s, x, y, &pf[f].a[g->off], g->w, pf[f].lh, rgb);
+		x += g->w;
+	}
+	return x;
+}
+
+int ptext_w(int f, const char *utf8)
+{
+	uint32_t cp;
+	const pglyph *g;
+	int w = 0;
+
+	while (*utf8) {
+		utf8 = u8_next(utf8, &cp);
+		g = pglyph_find(f, cp);
+		if (g == NULL)
+			g = pglyph_find(f, '?');
+		w += g->w;
+	}
+	return w;
+}
+
+/* ---------------- hotspots ---------------- */
+#define HOT_MAX 24
+static struct { int x, y, w, h, id; } hots[HOT_MAX];
+static int nhots;
+
+void hot_reset(void) { nhots = 0; }
+
+static void hot_add(int x, int y, int w, int h, int id)
+{
+	if (nhots < HOT_MAX) {
+		hots[nhots].x = x; hots[nhots].y = y;
+		hots[nhots].w = w; hots[nhots].h = h;
+		hots[nhots].id = id;
+		nhots++;
+	}
+}
+
+int hot_hit(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < nhots; i++)
+		if (x >= hots[i].x && x < hots[i].x + hots[i].w &&
+		    y >= hots[i].y && y < hots[i].y + hots[i].h)
+			return hots[i].id;
+	return HID_NONE;
+}
+
+/* ---------------- console info ---------------- */
+static int ci_vt, ci_log;
+static char os_ver[32] = "FreeBSD";
+
+void render_set_version(const char *v)
+{
+	snprintf(os_ver, sizeof(os_ver), "%s", v);
+}
+
+void render_console_info(int installer_vt, int log_vt)
+{
+	ci_vt = installer_vt;
+	ci_log = log_vt;
+}
+
+/* ---------------- shared chrome ---------------- */
+static void header(surface *s, const char *label, int filled)
+{
+	int i;
+
+	rect(s, 0, 0, s->w, 48, C_CARD);
+	rect(s, 0, 48, s->w, 1, C_HAIR);
+	alpha_blit(s, 32, 16, logo16_a, LOGO16_W, LOGO16_H, C_RED);
+	ptext(s, 56, 14, F_SM, "FreeBSD installer", C_HDR);
+	/* step label above the progress strip, right-aligned as one block */
+	ptext(s, s->w - 32 - ptext_w(F_SM, label), 10, F_SM, label, C_MUT);
+	for (i = 0; i < 9; i++)
+		rect(s, s->w - 32 - 132 + i * 15, 32, 12, 4,
+		    i < filled ? C_RED : C_SEG);
+}
+
+static void footer(surface *s, int cx, int y, const char *action)
+{
+	int bw;
+
+	rrect(s, cx + 48, y, 96, 40, 8, C_CARD);
+	rrect_line(s, cx + 48, y, 96, 40, 8, 1, C_SEG);
+	ptext(s, cx + 48 + 18, y + 10, F_SM, "← Back", C_HDR);
+	hot_add(cx + 48, y, 96, 40, HID_BACK);
+	bw = ptext_w(F_SMB, action) + 48;
+	rrect_a(s, cx + 592 - bw + 2, y + 4, bw, 40, 8, 0x781e1e, 50);
+	rrect(s, cx + 592 - bw, y, bw, 40, 8, C_RED);
+	ptext(s, cx + 592 - bw + 24, y + 10, F_SMB, action, 0xffffff);
+	hot_add(cx + 592 - bw, y, bw, 40, HID_CONT);
+}
+
+static void field(surface *s, int x, int y, int w, const char *lab,
+    const char *val, int focus, int id)
+{
+	if (focus) {
+		rrect_a(s, x + 2, y + 3, w, 56, 8, 0x3c3228, 30);
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 2, C_RED);
+	} else {
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 1, C_BORDER);
+	}
+	ptext(s, x + 16, y + 7, F_SM, lab, C_MUT);
+	ptext(s, x + 16, y + 28, F_SM, val, C_TEXT);
+	hot_add(x, y, w, 56, id);
+}
+
+/* ---------------- screens ---------------- */
+void screen_welcome(surface *s, int pressed)
+{
+	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
+	int x, y, bw;
+	char consoles[128];
+	char title[64];
+
+	snprintf(title, sizeof(title), "Welcome to %s", os_ver);
+	static const char *sub = "A few questions and you'll be up and running.";
+	static const char *btn = "Install FreeBSD  →";
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Welcome", 1);
+
+	alpha_blit(s, cx + 320 - LOGO144_W / 2, cy + 40, logo144_a,
+	    LOGO144_W, LOGO144_H, C_RED);
+	x = cx + 320 - ptext_w(F_LG, title) / 2;
+	ptext(s, x, cy + 200, F_LG, title, C_TEXT);
+	x = cx + 320 - ptext_w(F_SM, sub) / 2;
+	ptext(s, x, cy + 252, F_SM, sub, C_SEC);
+
+	bw = ptext_w(F_SMB, btn) + 64;
+	x = cx + 320 - bw / 2;
+	y = cy + 300;
+	if (!pressed) {
+		rrect_a(s, x + 2, y + 5, bw, 46, 8, 0x781e1e, 60);
+		rrect_a(s, x + 1, y + 3, bw, 46, 8, 0x781e1e, 40);
+	}
+	rrect(s, x, y + (pressed ? 2 : 0), bw, 46, 8, pressed ? 0x7c2222 : C_RED);
+	ptext(s, x + 32, y + 12 + (pressed ? 2 : 0), F_SMB, btn, 0xffffff);
+	hot_add(x, y, bw, 46, HID_CONT);
+
+	x = cx + 320 - ptext_w(F_SM, "▶ Live system    ·    Rescue shell") / 2;
+	x = ptext(s, x, cy + 376, F_SM, "▶ Live system", C_SEC);
+	hot_add(x - ptext_w(F_SM, "▶ Live system"), cy + 376,
+	    ptext_w(F_SM, "▶ Live system"), 20, HID_LIVE);
+	x = ptext(s, x, cy + 376, F_SM, "    ·    ", C_MUT);
+	ptext(s, x, cy + 376, F_SM, "Rescue shell", C_SEC);
+	hot_add(x, cy + 376, ptext_w(F_SM, "Rescue shell"), 20, HID_RESCUE);
+
+	if (ci_vt > 0)
+		snprintf(consoles, sizeof(consoles),
+		    "You are on console %d (Alt+F%d) — log runs on console %d "
+		    "(Alt+F%d)", ci_vt, ci_vt, ci_log, ci_log);
+	else
+		snprintf(consoles, sizeof(consoles),
+		    "Log on console 2 (Alt+F2)");
+	x = cx + 320 - ptext_w(F_SM, consoles) / 2;
+	ptext(s, x, cy + 410, F_SM, consoles, C_MUT);
+}
+
+void screen_location(surface *s, int focus)
+{
+	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Location", 2);
+
+	ptext(s, cx + 48, cy + 70, F_LG, "Where are you?", C_TEXT);
+	ptext(s, cx + 48, cy + 118, F_SM,
+	    "Pick your location — the rest is guessed. Fix anything wrong.",
+	    C_SEC);
+
+	field(s, cx + 48, cy + 156, 264, "Location", "Czechia ▾",
+	    focus == 0, HID_FLD0);
+	field(s, cx + 328, cy + 156, 264, "Time zone (auto)",
+	    "Europe/Prague ▾", focus == 1, HID_FLD1);
+	field(s, cx + 48, cy + 224, 264, "Language (auto)", "Čeština ▾",
+	    focus == 2, HID_FLD2);
+	field(s, cx + 328, cy + 224, 264, "Keymap (auto)", "Czech (QWERTZ) ▾",
+	    focus == 3, HID_FLD3);
+
+	rrect(s, cx + 48, cy + 296, 544, 46, 8, C_CARD);
+	rrect_line(s, cx + 48, cy + 296, 544, 46, 8, 1, C_BORDER);
+	ptext(s, cx + 66, cy + 309, F_SM, "Current time", C_SEC);
+	ptext(s, cx + 592 - 18 - ptext_w(F_SM, "Tue 2026-07-07 14:32 CEST"),
+	    cy + 309, F_SM, "Tue 2026-07-07 14:32 CEST", C_TEXT);
+
+	footer(s, cx, cy + 386, "Continue →");
+}
+
+void screen_hardware(surface *s, const hwitem *it, int n,
+    const int *checked, int focus)
+{
+	static const uint32_t badge_bg[4] =
+	    { 0xe6ede2, 0xe6ede2, 0xf8ecd9, 0xf1efe8 };
+	static const uint32_t badge_fg[4] =
+	    { 0x3c5a2e, 0x3c5a2e, 0x7a5210, 0x6e6a62 };
+	static const char *badge_tx[4] =
+	    { "loaded", "on media", "download", "no driver" };
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int i, y, bw;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Hardware", 3);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "Hardware drivers", C_TEXT);
+	ptext(s, cx + 48, cy + 108, F_SM,
+	    "Optional drivers found for your hardware. Nothing is written "
+	    "to disk yet.", C_SEC);
+
+	y = cy + 146;
+	for (i = 0; i < n && i < 4; i++) {
+		if (focus == i && (it[i].status == 1 || it[i].status == 2)) {
+			rrect_a(s, cx + 50, y + 3, 544, 64, 8, 0x3c3228, 30);
+			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, 64, 8, 2, C_RED);
+		} else {
+			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, 64, 8, 1, C_BORDER);
+		}
+		if (it[i].status == 1 || it[i].status == 2) {
+			if (checked[i]) {
+				rrect(s, cx + 68, y + 14, 16, 16, 3, C_RED);
+				ptext(s, cx + 70, y + 12, F_SM, "✓", 0xffffff);
+			} else {
+				rrect_line(s, cx + 68, y + 14, 16, 16, 3, 2,
+				    0xc5c1b8);
+			}
+			hot_add(cx + 48, y, 544, 64, HID_HW0 + i);
+		} else if (it[i].status == 0) {
+			ptext(s, cx + 68, y + 10, F_SM, "✓", 0x3c5a2e);
+		}
+		ptext(s, cx + 96, y + 8, F_SMB, it[i].name, C_TEXT);
+		ptext(s, cx + 96, y + 32, F_SM, it[i].detail, C_SEC);
+		bw = ptext_w(F_SM, badge_tx[it[i].status]) + 18;
+		rrect(s, cx + 592 - 16 - bw, y + 12, bw, 24, 4,
+		    badge_bg[it[i].status]);
+		ptext(s, cx + 592 - 16 - bw + 9, y + 15, F_SM,
+		    badge_tx[it[i].status], badge_fg[it[i].status]);
+		y += 72;
+	}
+
+	footer(s, cx, y + 16, "Continue →");
+}
+
+void screen_disk(surface *s, int sel, int focus, int encrypt)
+{
+	static const char *names[3] = {
+		"Guided — ZFS on root",
+		"Guided — UFS",
+		"Manual partitioning",
+	};
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int i, y, h, bx0, bx1;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Disk", 5);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "How should the disk be set up?",
+	    C_TEXT);
+	ptext(s, cx + 48, cy + 108, F_SM, "ada0 — Samsung SSD 870 EVO · "
+	    "238 GB · serial S5Y1NG0N409762K", C_SEC);
+
+	y = cy + 146;
+	for (i = 0; i < 3; i++) {
+		h = (i == 0 && sel == 0) ? 150 : 56;
+		if (focus == i) {
+			rrect_a(s, cx + 50, y + 3, 544, h, 8, 0x3c3228, 30);
+			rrect(s, cx + 48, y, 544, h, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, h, 8, 2, C_RED);
+		} else {
+			rrect(s, cx + 48, y, 544, h, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, h, 8, 1, C_BORDER);
+		}
+		hot_add(cx + 48, y, 544, 56, HID_OPT0 + i);
+		if (sel == i)
+			ring(s, cx + 76, y + 27, 8, 5, C_RED);
+		else
+			ring(s, cx + 76, y + 27, 8, 2, 0xc5c1b8);
+		ptext(s, cx + 96, y + 17, sel == i ? F_SMB : F_SM, names[i],
+		    sel == i ? C_TEXT : C_HDR);
+		if (i == 0 && sel == 0) {
+			bx0 = cx + 96; bx1 = cx + 560;
+			rect(s, bx0, y + 52, 38, 14, 0xc9a45c);
+			rect(s, bx0 + 41, y + 52, 64, 14, 0x6d89a6);
+			rect(s, bx0 + 108, y + 52, bx1 - bx0 - 108, 14, 0x7d9a6d);
+			ptext(s, bx0, y + 72, F_SM,
+			    "efi 260 MB · swap 8 GB · zroot 230 GB", C_MUT);
+			if (encrypt) {
+				rrect(s, bx0, y + 104, 16, 16, 3, C_RED);
+				ptext(s, bx0 + 2, y + 102, F_SM, "✓", 0xffffff);
+			} else {
+				rrect_line(s, bx0, y + 104, 16, 16, 3, 2,
+				    focus == 3 ? C_RED : 0xc5c1b8);
+			}
+			ptext(s, bx0 + 26, y + 102, F_SM,
+			    "Encrypt disk (GELI)",
+			    focus == 3 ? C_TEXT : C_HDR);
+			hot_add(bx0, y + 96, 240, 30, HID_ENC);
+		}
+		y += h + 12;
+	}
+
+	footer(s, cx, y + 10, "Continue →");
+}
+
+void screen_accounts(surface *s, const char *host, const char *pw, int focus)
+{
+	char masked[48];
+	size_t i, n;
+	int cx = (s->w - 640) / 2, cy = (s->h - 520) / 2;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Accounts", 8);
+
+	ptext(s, cx + 48, cy + 70, F_LG, "Name the system, set the root "
+	    "password", C_TEXT);
+	ptext(s, cx + 48, cy + 118, F_SM,
+	    "Type into the focused field. Root is the only account the "
+	    "system needs.", C_SEC);
+
+	field(s, cx + 48, cy + 156, 544, "Hostname",
+	    *host ? host : " ", focus == 0, HID_FLD0);
+	if (focus == 0)
+		rect(s, cx + 48 + 16 + ptext_w(F_SM, host) + 2, cy + 156 + 28,
+		    2, 18, C_RED);
+
+	n = strlen(pw);
+	if (n > 14) n = 14;             /* bullets: 3 bytes each in UTF-8 */
+	for (i = 0; i < n; i++)
+		memcpy(masked + i * 3, "\xe2\x80\xa2", 3);
+	masked[n * 3] = 0;
+	field(s, cx + 48, cy + 224, 264, "Root password",
+	    n ? masked : " ", focus == 1, HID_FLD1);
+	if (focus == 1)
+		rect(s, cx + 48 + 16 + ptext_w(F_SM, masked) + 2, cy + 224 + 28,
+		    2, 18, C_RED);
+
+	ptext(s, cx + 48, cy + 300, F_SM,
+	    "A user account can be added here or any time later with "
+	    "adduser(8).", C_MUT);
+
+	footer(s, cx, cy + 386, "Continue →");
+}
+
+void screen_summary(surface *s, int disk_sel, int enc, const char *host)
+{
+	static const char *disks[3] = {
+		"ada0 — ZFS on root", "ada0 — UFS", "ada0 — manual layout" };
+	char line[128];
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int y;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Summary", 9);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "Ready to install", C_TEXT);
+	ptext(s, cx + 48, cy + 108, F_SM,
+	    "Review your choices, save them as a script, or start.", C_SEC);
+
+	y = cy + 146;
+	rrect(s, cx + 48, y, 544, 158, 8, C_CARD);
+	rrect_line(s, cx + 48, y, 544, 158, 8, 1, C_BORDER);
+	snprintf(line, sizeof(line), "%s%s", disks[disk_sel],
+	    enc && disk_sel == 0 ? ", GELI encrypted" : "");
+	ptext(s, cx + 66, y + 14, F_SM, "Disk", C_MUT);
+	ptext(s, cx + 240, y + 14, F_SM, line, C_TEXT);
+	rect(s, cx + 66, y + 50, 508, 1, C_HAIR);
+	ptext(s, cx + 66, y + 66, F_SM, "Hostname", C_MUT);
+	ptext(s, cx + 240, y + 66, F_SM, *host ? host : "(not set)", C_TEXT);
+	rect(s, cx + 66, y + 102, 508, 1, C_HAIR);
+	ptext(s, cx + 66, y + 118, F_SM, "Location", C_MUT);
+	ptext(s, cx + 240, y + 118, F_SM,
+	    "Czechia · Europe/Prague · cs_CZ.UTF-8", C_TEXT);
+
+	y += 174;
+	rrect(s, cx + 48, y, 544, 52, 8, 0xf8e8e8);
+	rrect_line(s, cx + 48, y, 544, 52, 8, 1, 0xd8a8a8);
+	ptext(s, cx + 66, y + 15, F_SM,
+	    "All data on ada0 (Samsung SSD 870 EVO, 238 GB) will be erased.",
+	    0x7c2222);
+
+	footer(s, cx, y + 76, "Save config →");
+}
+
+void screen_done(surface *s, const char *path)
+{
+	int cx = (s->w - 640) / 2, cy = (s->h - 400) / 2;
+	int x;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	hot_reset();
+	fill(s, C_CANVAS);
+	header(s, "Done", 9);
+
+	circle(s, cx + 320, cy + 90, 28, 0xe6ede2);
+	ptext(s, cx + 320 - ptext_w(F_LG, "✓") / 2, cy + 70, F_LG, "✓",
+	    0x3c5a2e);
+	x = cx + 320 - ptext_w(F_LG, "Configuration exported") / 2;
+	ptext(s, x, cy + 150, F_LG, "Configuration exported", C_TEXT);
+	x = cx + 320 - ptext_w(F_MD, path) / 2;
+	ptext(s, x, cy + 208, F_MD, path, C_SEC);
+	x = cx + 320 - ptext_w(F_SM,
+	    "This file replays the installation unattended — "
+	    "see installerconfig in bsdinstall(8).") / 2;
+	ptext(s, x, cy + 244, F_SM,
+	    "This file replays the installation unattended — "
+	    "see installerconfig in bsdinstall(8).", C_SEC);
+	x = cx + 320 - ptext_w(F_SM, "Press Q to quit · B to go back") / 2;
+	ptext(s, x, cy + 300, F_SM, "Press Q to quit · B to go back", C_MUT);
+}

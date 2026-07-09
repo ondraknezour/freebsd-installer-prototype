@@ -1,0 +1,823 @@
+/*
+ * main_freebsd.c — vt(4) framebuffer backend for the installer prototype.
+ *
+ * Milestone: multi-screen flow with keyboard + sysmouse input, live
+ * hardware probing via pciconf, and installerconfig export.
+ *
+ * Run as root: ./fbproto            (allocates a free vt, switches back on exit)
+ * Mouse needs moused: service moused onestart
+ *
+ * BSD-2-Clause.
+ */
+#include <sys/types.h>
+#include <sys/consio.h>
+#include <sys/fbio.h>
+#include <sys/mman.h>
+#include <sys/mouse.h>
+
+#include <dev/evdev/input.h>
+#include <sys/select.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "render.h"
+
+#define CFG_PATH "/tmp/installerconfig"
+
+enum { SC_WELCOME, SC_LOC, SC_HW, SC_DISK, SC_ACCT, SC_SUM, SC_DONE, SC_N };
+
+static int tty = -1, mfd = -1;
+static int vtnum = -1, prev_vt = -1;
+static uint8_t *fb = MAP_FAILED;
+static size_t fblen;
+static struct termios tio_saved;
+static int tio_ok;
+static surface scr;
+static volatile sig_atomic_t want_redraw, want_exit, vt_away;
+
+/* installer state */
+static int sc = SC_WELCOME;
+static int pressed, lfoc, hfoc, dfoc, afoc;
+static int dsel = 0, denc = 1;
+static char hostname[32] = "freebsd";
+static char rootpw[32] = "";
+static hwitem hw[4];
+static int hwn, hwchk[4];
+static int fbw, fbh, fbstride, fbbpp;
+static int mx, my, mbtn;
+static int mouse_psize = 8;
+static int mouse_evdev;                 /* 1: /dev/input/eventN protocol */
+static int abs_min_x, abs_max_x = 32767, abs_min_y, abs_max_y = 32767;
+
+/* ------------- console teardown ------------- */
+static void
+restore(void)
+{
+	struct vt_mode vm;
+
+	if (tty >= 0) {
+		ioctl(tty, KDSETMODE, KD_TEXT);
+		memset(&vm, 0, sizeof(vm));
+		vm.mode = VT_AUTO;
+		ioctl(tty, VT_SETMODE, &vm);
+		if (tio_ok)
+			tcsetattr(tty, TCSANOW, &tio_saved);
+		if (prev_vt > 0)
+			ioctl(tty, VT_ACTIVATE, prev_vt);
+	}
+	if (fb != MAP_FAILED)
+		munmap(fb, fblen);
+}
+
+static void on_fatal(int sig) { restore(); signal(sig, SIG_DFL); raise(sig); }
+static void on_term(int sig) { (void)sig; want_exit = 1; }
+static void on_vt_release(int sig)
+{
+	(void)sig; vt_away = 1; ioctl(tty, VT_RELDISP, VT_TRUE);
+}
+static void on_vt_acquire(int sig)
+{
+	(void)sig;
+	ioctl(tty, VT_RELDISP, VT_ACKACQ);
+	vt_away = 0;
+	want_redraw = 1;
+}
+
+/* ------------- frame out ------------- */
+static void
+blit(void)
+{
+	int x, y, w;
+	uint32_t px;
+	uint8_t *row;
+
+	if (vt_away)
+		return;
+	w = scr.w < fbw ? scr.w : fbw;
+	for (y = 0; y < scr.h && y < fbh; y++) {
+		if (fbbpp == 4) {
+			memcpy(fb + (size_t)y * fbstride,
+			    scr.px + (size_t)y * scr.stride, (size_t)w * 4);
+		} else {
+			row = fb + (size_t)y * fbstride;
+			for (x = 0; x < w; x++) {
+				px = scr.px[(size_t)y * scr.stride + x];
+				row[x * 3 + 0] = px & 0xff;
+				row[x * 3 + 1] = px >> 8 & 0xff;
+				row[x * 3 + 2] = px >> 16 & 0xff;
+			}
+		}
+	}
+}
+
+/* software cursor, drawn straight to the framebuffer after each blit */
+static const char *cursor_img[] = {
+	"#           ", "##          ", "#o#         ", "#oo#        ",
+	"#ooo#       ", "#oooo#      ", "#ooooo#     ", "#oooooo#    ",
+	"#ooooooo#   ", "#oooooooo#  ", "#ooooo##### ", "#oo#oo#     ",
+	"#o# #oo#    ", "##  #oo#    ", "#    #oo#   ", "     #oo#   ",
+	"      ##    ",
+};
+
+static void
+put_fb(int x, int y, uint32_t rgb)
+{
+	uint8_t *p;
+
+	if (x < 0 || x >= fbw || y < 0 || y >= fbh)
+		return;
+	p = fb + (size_t)y * fbstride + (size_t)x * fbbpp;
+	p[0] = rgb & 0xff; p[1] = rgb >> 8 & 0xff; p[2] = rgb >> 16 & 0xff;
+	if (fbbpp == 4)
+		p[3] = 0;
+}
+
+static void
+draw_cursor(void)
+{
+	int r, c;
+	const char *row;
+
+	if (mfd < 0 || vt_away)
+		return;
+	for (r = 0; cursor_img[r] != NULL && r < 17; r++) {
+		row = cursor_img[r];
+		for (c = 0; row[c] != '\0'; c++) {
+			if (row[c] == '#')
+				put_fb(mx + c, my + r, 0x26221e);
+			else if (row[c] == 'o')
+				put_fb(mx + c, my + r, 0xf7f6f2);
+		}
+	}
+}
+
+/* ------------- hardware probe ------------- */
+static void
+probe_hw(void)
+{
+	FILE *p;
+	char line[256], *at;
+	unsigned cls = 0, chip = 0, vend, dev;
+	int attached;
+
+	hwn = 0;
+	p = popen("pciconf -l 2>/dev/null", "r");
+	if (p == NULL)
+		return;
+	while (fgets(line, sizeof(line), p) != NULL && hwn < 4) {
+		at = strstr(line, "class=0x");
+		if (at != NULL) cls = strtoul(at + 8, NULL, 16) >> 16;
+		at = strstr(line, "chip=0x");
+		if (at != NULL) chip = strtoul(at + 7, NULL, 16);
+		vend = chip & 0xffff;
+		dev = chip >> 16;
+		attached = strncmp(line, "none", 4) != 0;
+
+		if (cls == 0x03 && !attached) {         /* display, no driver */
+			if (vend == 0x8086) {
+				snprintf(hw[hwn].name, sizeof(hw[0].name),
+				    "Intel graphics (%04x:%04x)", vend, dev);
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "i915kms — resolution switching, smooth rendering");
+				hw[hwn].status = 2; hwchk[hwn] = 1; hwn++;
+			} else if (vend == 0x1002) {
+				snprintf(hw[hwn].name, sizeof(hw[0].name),
+				    "AMD graphics (%04x:%04x)", vend, dev);
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "amdgpu — resolution switching, smooth rendering");
+				hw[hwn].status = 2; hwchk[hwn] = 1; hwn++;
+			} else {
+				snprintf(hw[hwn].name, sizeof(hw[0].name),
+				    "Display adapter (%04x:%04x)", vend, dev);
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "no KMS driver known — plain framebuffer");
+				hw[hwn].status = 3; hwchk[hwn] = 0; hwn++;
+			}
+		} else if (cls == 0x02 && !attached) {  /* network, no driver */
+			snprintf(hw[hwn].name, sizeof(hw[0].name),
+			    "Network device (%04x:%04x)", vend, dev);
+			if (vend == 0x10ec)
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "rtw88/rtw89 driver + firmware (fwget)");
+			else if (vend == 0x8086)
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "iwlwifi driver + firmware (fwget)");
+			else
+				snprintf(hw[hwn].detail, sizeof(hw[0].detail),
+				    "no driver matched");
+			hw[hwn].status = (vend == 0x10ec || vend == 0x8086) ? 1 : 3;
+			hwchk[hwn] = hw[hwn].status != 3;
+			hwn++;
+		}
+	}
+	pclose(p);
+
+	if (hwn == 0) {                 /* nothing missing: report the good news */
+		snprintf(hw[0].name, sizeof(hw[0].name),
+		    "All devices have drivers");
+		snprintf(hw[0].detail, sizeof(hw[0].detail),
+		    "identified automatically, drivers already loaded (devmatch)");
+		hw[0].status = 0; hwchk[0] = 0; hwn = 1;
+	}
+}
+
+/* ------------- config export ------------- */
+static int
+export_config(void)
+{
+	FILE *f;
+
+	f = fopen(CFG_PATH, "w");
+	if (f == NULL)
+		return -1;
+	fprintf(f, "# installerconfig — generated by fbproto (prototype)\n");
+	fprintf(f, "# replay with: bsdinstall script %s\n\n", CFG_PATH);
+	if (dsel == 0) {
+		fprintf(f, "export ZFSBOOT_DISKS=\"ada0\"\n");
+		fprintf(f, "export ZFSBOOT_VDEV_TYPE=stripe\n");
+		fprintf(f, "export ZFSBOOT_SWAP_SIZE=8g\n");
+		fprintf(f, "export ZFSBOOT_GELI_ENCRYPTION=%d\n", denc);
+	} else {
+		fprintf(f, "PARTITIONS=ada0\n");
+	}
+	fprintf(f, "DISTRIBUTIONS=\"kernel.txz base.txz\"\n\n");
+	fprintf(f, "#!/bin/sh\n");
+	fprintf(f, "sysrc hostname=\"%s\"\n", hostname);
+	fprintf(f, "sysrc sshd_enable=YES ntpd_enable=YES\n");
+	if (rootpw[0] != '\0')
+		fprintf(f, "echo '%s' | pw usermod root -h 0\n", rootpw);
+	fprintf(f, "tzsetup Europe/Prague\n");
+	fclose(f);
+	return 0;
+}
+
+/* ------------- vt allocation ------------- */
+static int
+acquire_free_vt(void)
+{
+	char path[32];
+	pid_t pid;
+	int cfd, fd, status;
+
+	cfd = open("/dev/ttyv0", O_RDWR);
+	if (cfd < 0)
+		err(1, "open /dev/ttyv0");
+	if (ioctl(cfd, VT_OPENQRY, &vtnum) != 0 || vtnum <= 0)
+		errx(1, "VT_OPENQRY: no free virtual terminal");
+	if (ioctl(cfd, VT_GETACTIVE, &prev_vt) != 0)
+		prev_vt = -1;
+	close(cfd);
+
+	pid = fork();
+	if (pid < 0)
+		err(1, "fork");
+	if (pid > 0) {
+		waitpid(pid, &status, 0);
+		exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+	}
+	if (setsid() < 0)
+		warn("setsid");
+
+	snprintf(path, sizeof(path), "/dev/ttyv%d", vtnum - 1);
+	fd = open(path, O_RDWR);
+	if (fd < 0)
+		err(1, "open %s", path);
+	if (ioctl(fd, TIOCSCTTY, 0) != 0)
+		warn("TIOCSCTTY");
+	if (ioctl(fd, VT_ACTIVATE, vtnum) != 0)
+		warn("VT_ACTIVATE");
+	if (ioctl(fd, VT_WAITACTIVE, vtnum) != 0)
+		warn("VT_WAITACTIVE");
+	fprintf(stderr, "using %s\n", path);
+	return (fd);
+}
+
+/* ------------- drawing + actions ------------- */
+static void
+draw(void)
+{
+	switch (sc) {
+	case SC_WELCOME: screen_welcome(&scr, pressed); break;
+	case SC_LOC:     screen_location(&scr, lfoc); break;
+	case SC_HW:      screen_hardware(&scr, hw, hwn, hwchk, hfoc); break;
+	case SC_DISK:    screen_disk(&scr, dsel, dfoc, denc); break;
+	case SC_ACCT:    screen_accounts(&scr, hostname, rootpw, afoc); break;
+	case SC_SUM:     screen_summary(&scr, dsel, denc, hostname); break;
+	case SC_DONE:    screen_done(&scr, CFG_PATH); break;
+	}
+	want_redraw = 1;
+}
+
+static void
+go(int dir)
+{
+	if (dir > 0 && sc == SC_SUM) {
+		if (export_config() == 0)
+			sc = SC_DONE;
+	} else if (dir > 0 && sc < SC_SUM) {
+		sc++;
+	} else if (dir < 0 && sc > SC_WELCOME && sc != SC_DONE) {
+		sc--;
+	} else if (dir < 0 && sc == SC_DONE) {
+		sc = SC_SUM;
+	}
+	draw();
+}
+
+static void
+focus_move(int d)
+{
+	switch (sc) {
+	case SC_LOC:  lfoc = (lfoc + 4 + d) % 4; break;
+	case SC_HW:   hfoc = (hfoc + hwn + d) % (hwn > 0 ? hwn : 1); break;
+	case SC_DISK: dfoc = (dfoc + 4 + d) % 4; break;
+	case SC_ACCT: afoc = (afoc + 2 + d) % 2; break;
+	}
+	draw();
+}
+
+static void
+activate(void)
+{
+	switch (sc) {
+	case SC_HW:
+		if (hw[hfoc].status == 1 || hw[hfoc].status == 2)
+			hwchk[hfoc] = !hwchk[hfoc];
+		break;
+	case SC_DISK:
+		if (dfoc < 3)
+			dsel = dfoc;
+		else
+			denc = !denc;
+		break;
+	case SC_WELCOME:
+		pressed = !pressed;
+		break;
+	}
+	draw();
+}
+
+static void
+click(int id)
+{
+	if (id == HID_CONT)   { go(1); return; }
+	if (id == HID_BACK)   { go(-1); return; }
+	switch (sc) {
+	case SC_LOC:
+		if (id >= HID_FLD0 && id <= HID_FLD3)
+			{ lfoc = id - HID_FLD0; draw(); }
+		break;
+	case SC_HW:
+		if (id >= HID_HW0 && id <= HID_HW3)
+			{ hfoc = id - HID_HW0; activate(); }
+		break;
+	case SC_DISK:
+		if (id >= HID_OPT0 && id <= HID_OPT2)
+			{ dfoc = id - HID_OPT0; dsel = dfoc; draw(); }
+		else if (id == HID_ENC)
+			{ denc = !denc; draw(); }
+		break;
+	case SC_ACCT:
+		if (id == HID_FLD0 || id == HID_FLD1)
+			{ afoc = id - HID_FLD0; draw(); }
+		break;
+	}
+}
+
+static void
+edit_key(char c)
+{
+	char *buf = afoc == 0 ? hostname : rootpw;
+	size_t n = strlen(buf), max = afoc == 0 ?
+	    sizeof(hostname) - 1 : sizeof(rootpw) - 1;
+
+	if (c == 8 || c == 127) {
+		if (n > 0)
+			buf[n - 1] = '\0';
+	} else if (c >= 32 && c < 127 && n < max) {
+		buf[n] = c;
+		buf[n + 1] = '\0';
+	}
+	draw();
+}
+
+/* ------------- input ------------- */
+static void
+handle_key(char c)
+{
+	if (c == 27) {
+		char c2 = 0;
+
+		if (read(tty, &c2, 1) != 1) {   /* bare Esc = back / quit */
+			if (sc == SC_WELCOME)
+				want_exit = 1;
+			else
+				go(-1);
+			return;
+		}
+		if (c2 == '[' || c2 == 'O') {
+			while (read(tty, &c2, 1) == 1 &&
+			    !(c2 >= 0x40 && c2 <= 0x7e))
+				;
+			if (c2 == 'B' || c2 == 'C')
+				focus_move(1);
+			else if (c2 == 'A' || c2 == 'D')
+				focus_move(-1);
+		}
+		return;
+	}
+	if (sc == SC_ACCT && (c >= 32 || c == 8 || c == 127) &&
+	    c != '\t') {
+		edit_key(c);
+		return;
+	}
+	switch (c) {
+	case 'q': case 3:
+		want_exit = 1;
+		break;
+	case '\t':
+		focus_move(1);
+		break;
+	case ' ':
+		activate();
+		break;
+	case '\r': case '\n':
+		go(1);
+		break;
+	case 'b': case 8: case 127:
+		go(-1);
+		break;
+	case 'r':
+		draw();
+		break;
+	}
+}
+
+static void
+handle_mouse_evdev(void)
+{
+	struct input_event ev[16];
+	ssize_t n;
+	int i, id, clicked = 0, moved = 0;
+
+	n = read(mfd, ev, sizeof(ev));
+	if (n < (ssize_t)sizeof(ev[0]))
+		return;
+	for (i = 0; i < (int)(n / sizeof(ev[0])); i++) {
+		switch (ev[i].type) {
+		case EV_ABS:
+			if (ev[i].code == ABS_X)
+				mx = (int)((long)(ev[i].value - abs_min_x) *
+				    (fbw - 1) / (abs_max_x - abs_min_x));
+			else if (ev[i].code == ABS_Y)
+				my = (int)((long)(ev[i].value - abs_min_y) *
+				    (fbh - 1) / (abs_max_y - abs_min_y));
+			moved = 1;
+			break;
+		case EV_REL:
+			if (ev[i].code == REL_X)
+				mx += ev[i].value;
+			else if (ev[i].code == REL_Y)
+				my += ev[i].value;
+			moved = 1;
+			break;
+		case EV_KEY:
+			if (ev[i].code == BTN_LEFT ||
+			    ev[i].code == BTN_TOUCH) {
+				if (ev[i].value && !mbtn)
+					clicked = 1;
+				mbtn = ev[i].value;
+			}
+			break;
+		}
+	}
+	if (mx < 0) mx = 0;
+	if (my < 0) my = 0;
+	if (mx >= fbw) mx = fbw - 1;
+	if (my >= fbh) my = fbh - 1;
+	if (clicked) {
+		id = hot_hit(mx, my);
+		if (id != HID_NONE)
+			click(id);
+	}
+	if (moved || clicked)
+		want_redraw = 1;
+}
+
+static void
+handle_mouse(void)
+{
+	if (mouse_evdev) {
+		handle_mouse_evdev();
+		return;
+	}
+	{
+	static unsigned char buf[128];
+	static int have;
+	unsigned char *p;
+	ssize_t n;
+	int dx, dy, btn, id, moved = 0;
+
+	n = read(mfd, buf + have, sizeof(buf) - have);
+	if (n <= 0)
+		return;
+	have += n;
+	p = buf;
+	while (have >= mouse_psize) {
+		if ((p[0] & 0x80) == 0) {       /* resync */
+			p++;
+			have--;
+			continue;
+		}
+		dx = (signed char)p[1] + (signed char)p[3];
+		dy = (signed char)p[2] + (signed char)p[4];
+		mx += dx;
+		my -= dy;
+		if (mx < 0) mx = 0;
+		if (my < 0) my = 0;
+		if (mx >= fbw) mx = fbw - 1;
+		if (my >= fbh) my = fbh - 1;
+		btn = !(p[0] & 0x04);           /* left, active low */
+		if (btn && !mbtn) {
+			id = hot_hit(mx, my);
+			if (id != HID_NONE)
+				click(id);
+		}
+		mbtn = btn;
+		moved = 1;
+		p += mouse_psize;
+		have -= mouse_psize;
+	}
+	memmove(buf, p, have);
+	if (moved)
+		want_redraw = 1;
+	}
+}
+
+int
+main(int argc, char **argv)
+{
+	struct fbtype ft;
+	struct vt_mode vm;
+	struct termios tio;
+	fd_set rfds;
+	struct timeval tv;
+	u_int stride;
+	int warm, level, maxfd;
+	char c;
+
+	if (argc > 1)
+		tty = open(argv[1], O_RDWR);
+	else
+		tty = acquire_free_vt();
+	if (tty < 0)
+		err(1, "open vt");
+
+	/* Register cleanup FIRST: acquire_free_vt() already switched the
+	 * display to a fresh, blank vt. If any of the checks below fail
+	 * (e.g. mmap refused on a virtio-gpu console), err() must run
+	 * restore() to switch back — otherwise the user is left staring
+	 * at a black vt while the message prints on the hidden one. */
+	atexit(restore);
+	signal(SIGINT, on_term);
+	signal(SIGTERM, on_term);
+	signal(SIGHUP, on_term);
+	signal(SIGSEGV, on_fatal);
+	signal(SIGBUS, on_fatal);
+
+	if (ioctl(tty, FBIOGTYPE, &ft) != 0)
+		err(1, "FBIOGTYPE (is this a vt console tty?)");
+	if (ioctl(tty, FBIO_GETLINEWIDTH, &stride) != 0)
+		err(1, "FBIO_GETLINEWIDTH");
+	fbbpp = stride / ft.fb_width;
+	if ((ft.fb_depth != 24 && ft.fb_depth != 32) ||
+	    (fbbpp != 3 && fbbpp != 4))
+		errx(1, "unsupported framebuffer: depth %d, %d bytes/px",
+		    ft.fb_depth, fbbpp);
+	fbw = ft.fb_width;
+	fbh = ft.fb_height;
+	fbstride = stride;
+	fprintf(stderr, "framebuffer: %dx%d, depth %d, %d bytes/px\n",
+	    fbw, fbh, ft.fb_depth, fbbpp);
+
+	fblen = (size_t)fbstride * fbh;
+	fb = mmap(NULL, fblen, PROT_READ | PROT_WRITE, MAP_SHARED, tty, 0);
+	if (fb == MAP_FAILED) {
+		/* The kernel refuses regardless of errno details:
+		 * FreeBSD 15 reports EINVAL with the extended-error note
+		 * "cdev driver does not support mmap"; older paths give
+		 * ENXIO/ENODEV. All mean the same thing here: the console
+		 * answered fbio ioctls but its vt driver has no mmap. */
+		warn("mmap framebuffer");
+		fprintf(stderr,
+"\n"
+"The console answers fbio ioctls but refuses mmap. That is the\n"
+"signature of the virtio-gpu console driver (vt_vtgpu) used in\n"
+"QEMU/KVM/UTM guests: its framebuffer only reaches the screen via\n"
+"explicit guest-to-host flush commands, so the kernel disables mmap\n"
+"on it (vd_fb_mmap = NULL). Rebuilding this program cannot help;\n"
+"the kernel must hand the console to efifb instead. Set the VM\n"
+"display device to standalone 'ramfb'. Hybrid virtio-ramfb is NOT\n"
+"enough: QEMU treats its ramfb half as a boot-time fallback only,\n"
+"so if the virtio-gpu half is left reset (vtgpu disabled), QEMU\n"
+"shows 'display output is not active' even while efifb keeps\n"
+"drawing into the perfectly good ramfb framebuffer.\n"
+"Verify after boot:  dmesg | egrep 'efifb|vtgpu'\n");
+		exit(1);
+	}
+
+	scr.w = fbw; scr.h = fbh; scr.stride = fbw;
+	scr.px = calloc((size_t)scr.w * scr.h, 4);
+	if (scr.px == NULL)
+		err(1, "calloc");
+
+	/* mouse (optional). Preference order:
+	 * 1. FBPROTO_MOUSE=<path> override
+	 * 2. evdev (/dev/input/eventN) — the modern HID stack (usbhid/hms);
+	 *    this is where a Xen/QEMU USB tablet lands, with ABSOLUTE
+	 *    coordinates that track the VNC pointer exactly
+	 * 3. sysmouse (needs moused), then raw ums0/psm0 */
+	{
+		char path[32];
+		const char *envp;
+		struct input_absinfo ai;
+		int ci;
+
+		envp = getenv("FBPROTO_MOUSE");
+		if (envp != NULL)
+			mfd = open(envp, O_RDONLY | O_NONBLOCK);
+		if (mfd >= 0 && strstr(envp, "input/event") != NULL)
+			mouse_evdev = 1;
+		/* scan all nodes; prefer ABSOLUTE axes (USB tablet that
+		 * tracks the VNC pointer) over relative-only devices (often
+		 * a phantom PS/2 psm0 that never speaks on a Xen guest) */
+		{
+			int best_fd = -1, best_abs = 0;
+			char best_path[32] = "", best_name[64] = "";
+
+			for (ci = 0; ci < 8; ci++) {
+				struct input_absinfo tai;
+				char name[64] = "?";
+				int fd, has_abs, is_ptr;
+
+				snprintf(path, sizeof(path),
+				    "/dev/input/event%d", ci);
+				fd = open(path, O_RDONLY | O_NONBLOCK);
+				if (fd < 0)
+					continue;
+				ioctl(fd, EVIOCGNAME(sizeof(name)), name);
+				/* EVIOCGBIT proved unreliable here; EVIOCGABS
+				 * is proven — a real ABS_X range marks an
+				 * absolute pointer. Name matching covers
+				 * relative mice. */
+				has_abs = ioctl(fd, EVIOCGABS(ABS_X),
+				    &tai) == 0 && tai.maximum > tai.minimum;
+				is_ptr = has_abs ||
+				    strcasestr(name, "mouse") != NULL ||
+				    strcasestr(name, "tablet") != NULL ||
+				    strcasestr(name, "touch") != NULL;
+				if (!is_ptr || strcasestr(name,
+				    "keyboard") != NULL) {
+					fprintf(stderr, "%s (%s): not a "
+					    "pointer, skipping\n", path, name);
+					close(fd);
+					continue;
+				}
+				fprintf(stderr, "%s (%s): pointer, %s\n",
+				    path, name,
+				    has_abs ? "absolute" : "relative");
+				if (best_fd < 0 || (has_abs && !best_abs)) {
+					if (best_fd >= 0)
+						close(best_fd);
+					best_fd = fd;
+					best_abs = has_abs;
+					snprintf(best_path, sizeof(best_path),
+					    "%s", path);
+					snprintf(best_name, sizeof(best_name),
+					    "%s", name);
+				} else {
+					close(fd);
+				}
+			}
+			if (best_fd >= 0) {
+				mfd = best_fd;
+				mouse_evdev = 1;
+				fprintf(stderr, "mouse: %s — %s (evdev%s)\n",
+				    best_path, best_name,
+				    best_abs ? ", absolute" : "");
+			}
+		}
+		if (mfd >= 0 && mouse_evdev) {
+			if (ioctl(mfd, EVIOCGABS(ABS_X), &ai) == 0 &&
+			    ai.maximum > ai.minimum) {
+				abs_min_x = ai.minimum;
+				abs_max_x = ai.maximum;
+			}
+			if (ioctl(mfd, EVIOCGABS(ABS_Y), &ai) == 0 &&
+			    ai.maximum > ai.minimum) {
+				abs_min_y = ai.minimum;
+				abs_max_y = ai.maximum;
+			}
+		}
+		if (mfd < 0) {
+			const char *cand[3] = {
+				"/dev/sysmouse", "/dev/ums0", "/dev/psm0" };
+			for (ci = 0; ci < 3 && mfd < 0; ci++) {
+				mfd = open(cand[ci], O_RDONLY | O_NONBLOCK);
+				if (mfd < 0)
+					continue;
+				level = 1;
+				mouse_psize = 8;
+				if (ioctl(mfd, MOUSE_SETLEVEL, &level) != 0)
+					mouse_psize = 5;
+				fprintf(stderr, "mouse: %s (%d-byte packets)\n",
+				    cand[ci], mouse_psize);
+			}
+		}
+	}
+	if (mfd < 0)
+		fprintf(stderr, "no mouse found\n");
+	mx = fbw / 2; my = fbh / 2;
+
+	probe_hw();
+	render_console_info(vtnum, 2);
+	{
+		struct utsname un;
+		char ver[40], *dash;
+
+		if (uname(&un) == 0) {
+			dash = strchr(un.release, '-');
+			if (dash != NULL)
+				*dash = '\0';
+			snprintf(ver, sizeof(ver), "%s %s", un.sysname,
+			    un.release);
+			render_set_version(ver);
+		}
+	}
+
+	if (tcgetattr(tty, &tio_saved) == 0) {
+		tio_ok = 1;
+		tio = tio_saved;
+		cfmakeraw(&tio);
+		tio.c_cc[VMIN] = 0;
+		tio.c_cc[VTIME] = 1;
+		tcsetattr(tty, TCSANOW, &tio);
+	}
+
+	signal(SIGUSR1, on_vt_release);
+	signal(SIGUSR2, on_vt_acquire);
+	memset(&vm, 0, sizeof(vm));
+	vm.mode = VT_PROCESS;
+	vm.relsig = SIGUSR1;
+	vm.acqsig = SIGUSR2;
+	vm.frsig = SIGINT;
+	if (ioctl(tty, VT_SETMODE, &vm) != 0)
+		warn("VT_SETMODE");
+
+	if (ioctl(tty, KDSETMODE, KD_GRAPHICS) != 0)
+		err(1, "KDSETMODE(KD_GRAPHICS)");
+	tcflush(tty, TCIFLUSH);
+
+	warm = 20;
+	draw();
+
+	while (!want_exit) {
+		if (want_redraw || warm > 0) {
+			blit();
+			draw_cursor();
+			want_redraw = 0;
+			if (warm > 0)
+				warm--;
+		}
+		FD_ZERO(&rfds);
+		FD_SET(tty, &rfds);
+		maxfd = tty;
+		if (mfd >= 0) {
+			FD_SET(mfd, &rfds);
+			if (mfd > maxfd)
+				maxfd = mfd;
+		}
+		tv.tv_sec = 0;
+		tv.tv_usec = 100000;
+		if (select(maxfd + 1, &rfds, NULL, NULL, &tv) < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (FD_ISSET(tty, &rfds) && read(tty, &c, 1) == 1)
+			handle_key(c);
+		if (mfd >= 0 && FD_ISSET(mfd, &rfds))
+			handle_mouse();
+	}
+	return (0);
+}
