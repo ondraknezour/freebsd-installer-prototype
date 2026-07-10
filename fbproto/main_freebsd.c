@@ -17,6 +17,7 @@
 
 #include <dev/evdev/input.h>
 #include <sys/select.h>
+#include <sys/sysctl.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 
@@ -35,7 +36,8 @@
 
 #define CFG_PATH "/tmp/installerconfig"
 
-enum { SC_WELCOME, SC_LOC, SC_HW, SC_DISK, SC_ACCT, SC_SUM, SC_DONE, SC_N };
+enum { SC_WELCOME, SC_LOC, SC_HW, SC_NET, SC_ADDR, SC_DISK, SC_ACCT,
+    SC_SUM, SC_DONE, SC_N };
 
 static int tty = -1, mfd = -1;
 static int vtnum = -1, prev_vt = -1;
@@ -45,12 +47,15 @@ static struct termios tio_saved;
 static int tio_ok;
 static surface scr;
 static volatile sig_atomic_t want_redraw, want_exit, vt_away;
+static volatile sig_atomic_t vt_back;   /* blits owed after reacquire */
 
 /* installer state */
 static int sc = SC_WELCOME;
 static int focus;                       /* ring index on current screen */
 static int dsel = 0, denc = 1;
-static acctstate acst = { .host = "freebsd" };
+static acctstate acst;
+static netstate net;
+static addrstate adst;
 static int sum_saved;                   /* summary: config exported */
 static hwitem hw[4];
 static int hwn, hwchk[4];
@@ -93,6 +98,9 @@ static void on_vt_acquire(int sig)
 	(void)sig;
 	ioctl(tty, VT_RELDISP, VT_ACKACQ);
 	vt_away = 0;
+	/* one blit can race the console switch and lose — keep
+	 * repainting for ~1 s so the last write is ours */
+	vt_back = 10;
 	want_redraw = 1;
 }
 
@@ -265,6 +273,112 @@ probe_hw(void)
 	 * hwauto carries the list of already-driven devices */
 }
 
+/* ------------- network probe ------------- */
+static void
+probe_net(void)
+{
+	FILE *p;
+	char line[256], path[64], names[3][16];
+	int i, n = 0;
+
+	net.nifs = 0;
+	net.sel = 0;
+
+	p = popen("ifconfig -l ether 2>/dev/null", "r");
+	if (p != NULL) {
+		if (fgets(line, sizeof(line), p) != NULL) {
+			char *tok = strtok(line, " \t\n");
+
+			while (tok != NULL && n < 3) {
+				snprintf(names[n], sizeof(names[0]), "%s",
+				    tok);
+				n++;
+				tok = strtok(NULL, " \t\n");
+			}
+		}
+		pclose(p);
+	}
+
+	for (i = 0; i < n; i++) {
+		netif_t *nf = &net.ifs[net.nifs];
+		char cmd[64], addr[64] = "";
+		int up = 0, dhcp;
+
+		snprintf(nf->name, sizeof(nf->name), "%s", names[i]);
+		snprintf(nf->kind, sizeof(nf->kind),
+		    strncmp(names[i], "wlan", 4) == 0 ? "Wi-Fi" : "Ethernet");
+		snprintf(cmd, sizeof(cmd), "ifconfig %s 2>/dev/null",
+		    names[i]);
+		p = popen(cmd, "r");
+		if (p == NULL)
+			continue;
+		while (fgets(line, sizeof(line), p) != NULL) {
+			if (strstr(line, "status: active") != NULL ||
+			    strstr(line, "status: associated") != NULL)
+				up = 1;
+			if (strncmp(line, "\tinet ", 6) == 0 &&
+			    addr[0] == '\0')
+				sscanf(line + 6, "%63s", addr);
+			if (strncmp(line, "\tinet6 ", 7) == 0 &&
+			    strncmp(line + 7, "fe80", 4) != 0 &&
+			    nf->ip6[0] == '\0')
+				sscanf(line + 7, "%63s", nf->ip6);
+		}
+		pclose(p);
+		nf->link = up;
+		snprintf(nf->ip4, sizeof(nf->ip4), "%s", addr);
+		snprintf(path, sizeof(path), "/var/db/dhclient.leases.%s",
+		    names[i]);
+		dhcp = access(path, F_OK) == 0;
+		if (addr[0] != '\0')
+			snprintf(nf->addr, sizeof(nf->addr), "%s%s",
+			    dhcp ? "DHCP · " : "", addr);
+		else
+			snprintf(nf->addr, sizeof(nf->addr), "%s",
+			    up ? "Link up — no address yet" :
+			    "Not connected");
+		net.nifs++;
+	}
+
+	/* default IPv4 gateway + first nameserver for the live lines */
+	p = popen("netstat -rn -f inet 2>/dev/null", "r");
+	if (p != NULL) {
+		while (fgets(line, sizeof(line), p) != NULL)
+			if (strncmp(line, "default", 7) == 0) {
+				sscanf(line + 7, " %47s", net.gw4);
+				break;
+			}
+		pclose(p);
+	}
+	p = fopen("/etc/resolv.conf", "r");
+	if (p != NULL) {
+		while (fgets(line, sizeof(line), p) != NULL)
+			if (strncmp(line, "nameserver", 10) == 0) {
+				sscanf(line + 10, " %47s", net.dns);
+				break;
+			}
+		fclose(p);
+	}
+}
+
+static void
+init_hostname(void)
+{
+	char hn[64] = "";
+
+	if (gethostname(hn, sizeof(hn)) == 0)
+		snprintf(net.host, sizeof(net.host), "%s", hn);
+	if (net.host[0] == '\0') {
+		unsigned long hid = 0;
+		size_t len = sizeof(hid);
+
+		sysctlbyname("kern.hostid", &hid, &len, NULL, 0);
+		snprintf(net.host, sizeof(net.host), "freebsd-%04lx",
+		    hid & 0xffff);
+	}
+	net.host_auto = 1;
+}
+
 /* ------------- config export ------------- */
 static int
 export_config(void)
@@ -286,8 +400,31 @@ export_config(void)
 	}
 	fprintf(f, "DISTRIBUTIONS=\"kernel.txz base.txz\"\n\n");
 	fprintf(f, "#!/bin/sh\n");
-	fprintf(f, "sysrc hostname=\"%s\"\n", acst.host);
+	fprintf(f, "sysrc hostname=\"%s\"\n", net.host);
 	fprintf(f, "sysrc sshd_enable=YES ntpd_enable=YES\n");
+	if (net.nifs > 0) {
+		const char *ifn = net.ifs[net.sel].name;
+
+		if (adst.v4mode == 0)
+			fprintf(f, "sysrc ifconfig_%s=DHCP\n", ifn);
+		else if (adst.v4mode == 1 && adst.v4addr[0] != '\0') {
+			fprintf(f, "sysrc ifconfig_%s=\"inet %s\"\n", ifn,
+			    adst.v4addr);
+			if (adst.v4gw[0] != '\0')
+				fprintf(f, "sysrc defaultrouter=%s\n",
+				    adst.v4gw);
+		}
+		if (adst.v6mode == 0)
+			fprintf(f, "sysrc ifconfig_%s_ipv6=\"inet6 "
+			    "accept_rtadv\"\n", ifn);
+		else if (adst.v6mode == 1 && adst.v6addr[0] != '\0') {
+			fprintf(f, "sysrc ifconfig_%s_ipv6=\"inet6 %s\"\n",
+			    ifn, adst.v6addr);
+			if (adst.v6gw[0] != '\0')
+				fprintf(f, "sysrc ipv6_defaultrouter=%s\n",
+				    adst.v6gw);
+		}
+	}
 	if (acst.pw[0] != '\0')
 		fprintf(f, "echo '%s' | pw usermod root -h 0\n", acst.pw);
 	if (acst.user_open && acst.user[0] != '\0') {
@@ -364,9 +501,11 @@ draw(void)
 	                 screen_location(&scr, &loc, focus); break;
 	case SC_HW:      screen_hardware(&scr, hw, hwn, hwchk, focus,
 	                     hwauto); break;
+	case SC_NET:     screen_network(&scr, &net, focus); break;
+	case SC_ADDR:    screen_addresses(&scr, &adst, &net, focus); break;
 	case SC_DISK:    screen_disk(&scr, dsel, focus, denc); break;
 	case SC_ACCT:    screen_accounts(&scr, &acst, focus); break;
-	case SC_SUM:     screen_summary(&scr, dsel, denc, acst.host, focus,
+	case SC_SUM:     screen_summary(&scr, dsel, denc, net.host, focus,
 	                     sum_saved); break;
 	case SC_DONE:    screen_done(&scr, CFG_PATH); break;
 	}
@@ -391,8 +530,13 @@ go(int dir)
 			sc = SC_DONE;
 	} else if (dir > 0 && sc < SC_SUM) {
 		sc++;
+		/* no interface — the addresses screen has no subject */
+		if (sc == SC_ADDR && net.nifs == 0)
+			sc++;
 	} else if (dir < 0 && sc > SC_WELCOME && sc != SC_DONE) {
 		sc--;
+		if (sc == SC_ADDR && net.nifs == 0)
+			sc--;
 	} else if (dir < 0 && sc == SC_DONE) {
 		sc = SC_SUM;
 	}
@@ -459,6 +603,16 @@ ui_activate(int id)
 	}
 	if (id == HID_NONE)
 		return;
+	if (id == HID_SKIP) {
+		/* skipping network configuration skips its detail screen */
+		if (sc == SC_NET) {
+			sc = SC_ADDR;   /* go(1) advances past it */
+			go(1);
+			return;
+		}
+		go(1);
+		return;
+	}
 	if (id == HID_CONT) { go(1); return; }
 	if (id == HID_BACK) { go(-1); return; }
 
@@ -489,6 +643,17 @@ ui_activate(int id)
 		else if (id == HID_ENC)
 			denc = !denc;
 		break;
+	case SC_NET:
+		if (id >= HID_OPT0 && id <= HID_OPT2 &&
+		    id - HID_OPT0 < net.nifs)
+			net.sel = id - HID_OPT0;
+		break;
+	case SC_ADDR:
+		if (id >= HID_OPT0 && id <= HID_OPT2)
+			adst.v4mode = id - HID_OPT0;
+		else if (id >= HID_OPT3 && id <= HID_OPT5)
+			adst.v6mode = id - HID_OPT3;
+		break;
 	case SC_SUM:
 		if (id == HID_SAVE && export_config() == 0)
 			sum_saved = 1;
@@ -514,7 +679,15 @@ edit_key(char c)
 	char *buf;
 	size_t n, max;
 
-	if (id == HID_FLD0)      { buf = acst.host;   max = sizeof(acst.host) - 1; }
+	if (sc == SC_NET && id == HID_FLD0) {
+		buf = net.host;
+		max = sizeof(net.host) - 1;
+		net.host_auto = 0;      /* first keystroke pins the value */
+	}
+	else if (sc == SC_ADDR && id == HID_FLD0) { buf = adst.v4addr; max = sizeof(adst.v4addr) - 1; }
+	else if (sc == SC_ADDR && id == HID_FLD1) { buf = adst.v4gw;   max = sizeof(adst.v4gw) - 1; }
+	else if (sc == SC_ADDR && id == HID_FLD2) { buf = adst.v6addr; max = sizeof(adst.v6addr) - 1; }
+	else if (sc == SC_ADDR && id == HID_FLD3) { buf = adst.v6gw;   max = sizeof(adst.v6gw) - 1; }
 	else if (id == HID_FLD1) { buf = acst.pw;     max = sizeof(acst.pw) - 1; }
 	else if (id == HID_FLD2) { buf = acst.pw2;    max = sizeof(acst.pw2) - 1; }
 	else if (id == HID_FLD3) { buf = acst.user;   max = sizeof(acst.user) - 1; }
@@ -572,9 +745,12 @@ handle_key(char c)
 		}
 		return;
 	}
-	if (sc == SC_ACCT && (c >= 32 || c == 8 || c == 127) &&
-	    c != '\t' &&
-	    ui_focused_id() >= HID_FLD0 && ui_focused_id() <= HID_FLD5) {
+	if ((c >= 32 || c == 8 || c == 127) && c != '\t' &&
+	    ((sc == SC_ACCT && ui_focused_id() >= HID_FLD1 &&
+	      ui_focused_id() <= HID_FLD5) ||
+	     (sc == SC_NET && ui_focused_id() == HID_FLD0) ||
+	     (sc == SC_ADDR && ui_focused_id() >= HID_FLD0 &&
+	      ui_focused_id() <= HID_FLD3))) {
 		edit_key(c);
 		return;
 	}
@@ -609,7 +785,7 @@ handle_key(char c)
 		} else if (sc == SC_LOC && id >= HID_FLD0 && id <= HID_FLD3) {
 			ui_activate(id);        /* open the dropdown */
 		} else if (id == HID_LIVE || id == HID_RESCUE ||
-		    id == HID_ADDUSER || id == HID_SAVE) {
+		    id == HID_ADDUSER || id == HID_SAVE || id == HID_SKIP) {
 			ui_activate(id);
 		} else {
 			go(1);                  /* default action */
@@ -905,6 +1081,8 @@ main(int argc, char **argv)
 	mx = fbw / 2; my = fbh / 2;
 
 	probe_hw();
+	probe_net();
+	init_hostname();
 	loc.country = 0;
 	loc_country_defaults(0, &loc.tz, &loc.lang, &loc.kmap);
 	loc.tz_auto = loc.lang_auto = loc.kmap_auto = 1;
@@ -959,6 +1137,10 @@ main(int argc, char **argv)
 		if (sc == SC_LOC && time(NULL) != last_tick) {
 			last_tick = time(NULL);
 			draw();
+		}
+		if (vt_back > 0) {
+			vt_back--;
+			want_redraw = 1;
 		}
 		if (want_redraw || warm > 0) {
 			blit();

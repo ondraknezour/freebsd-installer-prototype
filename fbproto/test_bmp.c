@@ -93,10 +93,41 @@ int main(int argc, char **argv)
 		    "Identified automatically, drivers loaded: vtnet "
 		    "(network), vtblk (storage), virtio_gpu (display)");
 		save(&s, "shot-hardware-ok.bmp");
+		{
+			static netstate nt;
+			snprintf(nt.host, sizeof(nt.host), "knezour-nb");
+			nt.host_auto = 1;
+			nt.nifs = 2;
+			snprintf(nt.ifs[0].name, sizeof(nt.ifs[0].name), "em0");
+			snprintf(nt.ifs[0].kind, sizeof(nt.ifs[0].kind),
+			    "Ethernet");
+			nt.ifs[0].link = 1;
+			snprintf(nt.ifs[0].addr, sizeof(nt.ifs[0].addr),
+			    "DHCP · 192.168.1.42/24");
+			snprintf(nt.ifs[1].name, sizeof(nt.ifs[1].name),
+			    "wlan0");
+			snprintf(nt.ifs[1].kind, sizeof(nt.ifs[1].kind),
+			    "Wi-Fi (RTL8821CE)");
+			nt.ifs[1].link = 0;
+			snprintf(nt.ifs[1].addr, sizeof(nt.ifs[1].addr),
+			    "Not connected");
+			screen_network(&s, &nt, 1);
+			save(&s, "shot-network.bmp");
+
+			static addrstate ad;
+			snprintf(nt.ifs[0].ip4, sizeof(nt.ifs[0].ip4),
+			    "192.168.1.87/24");
+			snprintf(nt.gw4, sizeof(nt.gw4), "192.168.1.1");
+			snprintf(nt.dns, sizeof(nt.dns), "192.168.1.1");
+			ad.v6mode = 1;
+			snprintf(ad.v6addr, sizeof(ad.v6addr),
+			    "2001:db8:2:1::7/64");
+			screen_addresses(&s, &ad, &nt, 5);
+			save(&s, "shot-addresses.bmp");
+		}
 		screen_disk(&s, 0, 0, 1); save(&s, "shot-disk.bmp");
 		{
 			static acctstate ac;
-			snprintf(ac.host, sizeof(ac.host), "knezour-nb");
 			snprintf(ac.pw, sizeof(ac.pw), "tajneheslo");
 			snprintf(ac.pw2, sizeof(ac.pw2), "tajneheslo");
 			screen_accounts(&s, &ac, 1);

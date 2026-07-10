@@ -374,9 +374,10 @@ static void header(surface *s, const char *label, int filled)
 		    i < filled ? C_RED : C_SEG);
 }
 
-static void footer(surface *s, int cx, int y, const char *action)
+static void footer(surface *s, int cx, int y, const char *action,
+    const char *skip)
 {
-	int bw, f;
+	int bw, f, sw, sx;
 
 	f = ui_item(cx + 48, y, 96, 40, HID_BACK);
 	rrect(s, cx + 48, y, 96, 40, 8, C_CARD);
@@ -386,6 +387,16 @@ static void footer(surface *s, int cx, int y, const char *action)
 		focus_ring(s, cx + 48, y, 96, 40, 8);
 
 	bw = ptext_w(F_SMB, action) + 48;
+
+	if (skip != NULL) {
+		sw = ptext_w(F_SM, skip);
+		sx = cx + 48 + 96 + (592 - 48 - 96 - bw - sw) / 2;
+		f = ui_item(sx, y + 6, sw, 28, HID_SKIP);
+		ptext(s, sx, y + 10, F_SM, skip, f ? C_RED : C_MUT);
+		if (f)
+			rect(s, sx, y + 32, sw, 2, C_RED);
+	}
+
 	f = ui_item(cx + 592 - bw, y, bw, 40, HID_CONT);
 	soft_shadow(s, cx + 592 - bw, y, bw, 40, 8);
 	rrect(s, cx + 592 - bw, y, bw, 40, 8, C_RED);
@@ -605,7 +616,7 @@ void screen_location(surface *s, const locstate *st, int focus)
 	ptext(s, cx + 592 - 18 - ptext_w(F_SM, st->clock),
 	    cy + 309, F_SM, st->clock, C_TEXT);
 
-	footer(s, cx, cy + 386, "Continue →");
+	footer(s, cx, cy + 386, "Continue →", NULL);
 
 	if (st->open >= 0 && st->open < 4)
 		dropdown(s, cx + fx[st->open], cy + fy[st->open] + 60, 264,
@@ -702,7 +713,202 @@ void screen_hardware(surface *s, const hwitem *it, int n,
 		    "Load %d drivers and continue →", nsel);
 	else
 		snprintf(action, sizeof(action), "Continue →");
-	footer(s, cx, y + 16, action);
+	footer(s, cx, y + 16, action,
+	    n > 0 ? "Skip, use safe defaults" : NULL);
+}
+
+void screen_network(surface *s, const netstate *st, int focus)
+{
+	char sub[96];
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int i, y, f, bw;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	ui_reset(focus);
+	fill(s, C_CANVAS);
+	header(s, "Network", 4);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "Network", C_TEXT);
+	if (st->nifs == 0)
+		snprintf(sub, sizeof(sub), "No usable network interface "
+		    "found. Set the hostname — the rest can wait.");
+	else if (st->nifs == 1)
+		snprintf(sub, sizeof(sub), "One interface found. Confirm "
+		    "or adjust it, or skip.");
+	else
+		snprintf(sub, sizeof(sub), "%d interfaces found. Pick one "
+		    "to configure now, or skip.", st->nifs);
+	ptext(s, cx + 48, cy + 104, F_SM, sub, C_SEC);
+
+	f = ui_item(cx + 48, cy + 140, 340, 56, HID_FLD0);
+	field(s, cx + 48, cy + 140, 340, "Hostname",
+	    st->host_auto ? "auto" : NULL, *st->host ? st->host : " ", f);
+	if (f)
+		rect(s, cx + 48 + 16 + ptext_w(F_SM, st->host) + 2,
+		    cy + 140 + 28, 2, 18, C_RED);
+
+	y = cy + 216;
+	for (i = 0; i < st->nifs && i < 3; i++) {
+		f = ui_item(cx + 48, y, 544, 64, HID_OPT0 + i);
+		if (f) {
+			soft_shadow(s, cx + 48, y, 544, 64, 8);
+			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, 64, 8, 2, C_RED);
+		} else {
+			rrect(s, cx + 48, y, 544, 64, 8, C_CARD);
+			rrect_line(s, cx + 48, y, 544, 64, 8, 1, C_BORDER);
+		}
+		if (st->sel == i)
+			ring(s, cx + 76, y + 31, 8, 5, C_RED);
+		else
+			ring(s, cx + 76, y + 31, 8, 2, 0xc5c1b8);
+		{
+			char nm[72];
+			snprintf(nm, sizeof(nm), "%s — %s", st->ifs[i].name,
+			    st->ifs[i].kind);
+			ptext(s, cx + 96, y + 8, F_SMB, nm, C_TEXT);
+		}
+		ptext(s, cx + 96, y + 32, F_SM, st->ifs[i].addr, C_SEC);
+		{
+			const char *bt = st->ifs[i].link ? "Link up"
+			    : "No link";
+			bw = ptext_w(F_SM, bt) + 18;
+			rrect(s, cx + 592 - 16 - bw, y + 12, bw, 24, 4,
+			    st->ifs[i].link ? 0xe6ede2 : 0xf1efe8);
+			ptext(s, cx + 592 - 16 - bw + 9, y + 15, F_SM, bt,
+			    st->ifs[i].link ? 0x3c5a2e : 0x6e6a62);
+		}
+		y += 72;
+	}
+
+	footer(s, cx, y + 24, "Continue →",
+	    st->nifs > 0 ? "Skip for now" : NULL);
+}
+
+/* label + monospace editable value (addresses read best aligned) */
+static void mono_field(surface *s, int x, int y, int w, const char *lab,
+    const char *val, const char *ph, int id)
+{
+	int f;
+
+	f = ui_item(x, y, w, 56, id);
+	if (f) {
+		soft_shadow(s, x, y, w, 56, 8);
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 2, C_RED);
+	} else {
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 1, C_BORDER);
+	}
+	ptext(s, x + 16, y + 7, F_SM, lab, C_MUT);
+	if (*val == '\0' && ph != NULL) {
+		text8(s, x + 16, y + 29, ph, 0xb3ada2, 0);
+	} else {
+		text8(s, x + 16, y + 29, val, C_TEXT, 0);
+		if (f)
+			rect(s, x + 16 + text8_width(val) + 2, y + 29, 2, 16,
+			    C_RED);
+	}
+}
+
+/* one horizontal radio option; returns nonzero when selected */
+static void radio_opt(surface *s, int x, int y, const char *lab, int on,
+    int id)
+{
+	int f;
+
+	f = ui_item(x, y - 4, ptext_w(F_SM, lab) + 28, 28, id);
+	if (on)
+		ring(s, x + 9, y + 9, 8, 5, C_RED);
+	else
+		ring(s, x + 9, y + 9, 8, 2, 0xc5c1b8);
+	ptext(s, x + 26, y, F_SM, lab, f ? C_TEXT : C_HDR);
+	if (f)
+		rect(s, x + 26, y + 22, ptext_w(F_SM, lab), 2, C_RED);
+}
+
+void screen_addresses(surface *s, const addrstate *st, const netstate *ns,
+    int focus)
+{
+	static const char *v4labs[3] = { "DHCP", "Static", "Off" };
+	static const char *v6labs[3] = { "SLAAC", "Static", "Off" };
+	const netif_t *nf = &ns->ifs[ns->sel];
+	char line[192], title[64];
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int y, h4, h6, i;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	ui_reset(focus);
+	fill(s, C_CANVAS);
+	header(s, "Network · Addresses", 4);
+
+	snprintf(title, sizeof(title), "Addresses for %s", nf->name);
+	ptext(s, cx + 48, cy + 60, F_LG, title, C_TEXT);
+	ptext(s, cx + 48, cy + 104, F_SM,
+	    "Both are optional, but at least one is needed to download "
+	    "packages.", C_SEC);
+
+	/* ---- IPv4 card ---- */
+	y = cy + 140;
+	h4 = st->v4mode == 1 ? 158 : 96;
+	rrect(s, cx + 48, y, 544, h4, 8, C_CARD);
+	rrect_line(s, cx + 48, y, 544, h4, 8, 1, C_BORDER);
+	ptext(s, cx + 66, y + 12, F_SM, "IPv4", C_MUT);
+	for (i = 0; i < 3; i++)
+		radio_opt(s, cx + 66 + i * 110, y + 40, v4labs[i],
+		    st->v4mode == i, HID_OPT0 + i);
+	if (st->v4mode == 0) {
+		if (nf->ip4[0] != '\0')
+			snprintf(line, sizeof(line),
+			    "✓ Lease %s · gw %s · DNS %s",
+			    nf->ip4, ns->gw4[0] ? ns->gw4 : "—",
+			    ns->dns[0] ? ns->dns : "—");
+		else
+			snprintf(line, sizeof(line),
+			    "Waiting for a lease…");
+		ptext(s, cx + 66, y + 70, F_SM, line,
+		    nf->ip4[0] ? 0x3c5a2e : C_MUT);
+	} else if (st->v4mode == 1) {
+		mono_field(s, cx + 66, y + 66, 300, "Address / prefix",
+		    st->v4addr, "192.168.1.10/24", HID_FLD0);
+		mono_field(s, cx + 66 + 316, y + 66, 192, "Gateway",
+		    st->v4gw, "192.168.1.1", HID_FLD1);
+	} else {
+		ptext(s, cx + 66, y + 70, F_SM, "IPv4 disabled on this "
+		    "interface.", C_MUT);
+	}
+
+	/* ---- IPv6 card ---- */
+	y += h4 + 14;
+	h6 = st->v6mode == 1 ? 158 : 96;
+	rrect(s, cx + 48, y, 544, h6, 8, C_CARD);
+	rrect_line(s, cx + 48, y, 544, h6, 8, 1, C_BORDER);
+	ptext(s, cx + 66, y + 12, F_SM, "IPv6", C_MUT);
+	for (i = 0; i < 3; i++)
+		radio_opt(s, cx + 66 + i * 110, y + 40, v6labs[i],
+		    st->v6mode == i, HID_OPT3 + i);
+	if (st->v6mode == 0) {
+		if (nf->ip6[0] != '\0')
+			snprintf(line, sizeof(line), "✓ %s", nf->ip6);
+		else
+			snprintf(line, sizeof(line),
+			    "No global address yet — router advertisements "
+			    "pending.");
+		ptext(s, cx + 66, y + 70, F_SM, line,
+		    nf->ip6[0] ? 0x3c5a2e : C_MUT);
+	} else if (st->v6mode == 1) {
+		mono_field(s, cx + 66, y + 66, 300, "Address / prefix",
+		    st->v6addr, "2001:db8::7/64", HID_FLD2);
+		mono_field(s, cx + 66 + 316, y + 66, 192, "Gateway",
+		    st->v6gw, "fe80::1", HID_FLD3);
+	} else {
+		ptext(s, cx + 66, y + 70, F_SM, "IPv6 disabled on this "
+		    "interface.", C_MUT);
+	}
+
+	footer(s, cx, y + h6 + 24, "Continue →", NULL);
 }
 
 void screen_disk(surface *s, int sel, int focus, int encrypt)
@@ -766,7 +972,7 @@ void screen_disk(surface *s, int sel, int focus, int encrypt)
 		y += h + 12;
 	}
 
-	footer(s, cx, y + 10, "Continue →");
+	footer(s, cx, y + 10, "Continue →", NULL);
 }
 
 /* editable field with '*' masking and a text cursor when focused */
@@ -804,20 +1010,17 @@ void screen_accounts(surface *s, const acctstate *st, int focus)
 	fill(s, C_CANVAS);
 	header(s, "Accounts", 8);
 
-	ptext(s, cx + 48, cy + 60, F_LG, "Name the system, set the root "
-	    "password", C_TEXT);
+	ptext(s, cx + 48, cy + 60, F_LG, "Set the root password", C_TEXT);
 	ptext(s, cx + 48, cy + 104, F_SM,
 	    "Type into the focused field. Root is the only account the "
 	    "system needs.", C_SEC);
 
-	edit_field(s, cx + 48, cy + 140, 544, "Hostname", st->host, 0,
-	    focus, HID_FLD0);
-	edit_field(s, cx + 48, cy + 208, 264, "Root password", st->pw, 1,
+	edit_field(s, cx + 48, cy + 140, 264, "Root password", st->pw, 1,
 	    focus, HID_FLD1);
-	edit_field(s, cx + 328, cy + 208, 264, "Confirm password", st->pw2, 1,
+	edit_field(s, cx + 328, cy + 140, 264, "Confirm password", st->pw2, 1,
 	    focus, HID_FLD2);
 
-	y = cy + 276;
+	y = cy + 208;
 	mismatch = st->pw2[0] != '\0' && strcmp(st->pw, st->pw2) != 0;
 	if (mismatch) {
 		ptext(s, cx + 48, y, F_SM, "The passwords do not match.",
@@ -874,7 +1077,7 @@ void screen_accounts(surface *s, const acctstate *st, int focus)
 			focus_ring(s, cx + 48, y + 34, bw, 36, 8);
 	}
 
-	footer(s, cx, y + 106, "Continue →");
+	footer(s, cx, y + 106, "Continue →", NULL);
 }
 
 void screen_summary(surface *s, int disk_sel, int enc, const char *host,
@@ -894,7 +1097,8 @@ void screen_summary(surface *s, int disk_sel, int enc, const char *host,
 
 	ptext(s, cx + 48, cy + 60, F_LG, "Ready to install", C_TEXT);
 	ptext(s, cx + 48, cy + 108, F_SM,
-	    "Review your choices, save them as a script, or start.", C_SEC);
+	    "Review your choices, save them as a script, or start "
+	    "installation.", C_SEC);
 
 	y = cy + 146;
 	rrect(s, cx + 48, y, 544, 158, 8, C_CARD);

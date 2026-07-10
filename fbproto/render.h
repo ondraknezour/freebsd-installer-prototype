@@ -45,9 +45,10 @@ int text8_width(const char *utf8);
 /* interactive element ids — shared by mouse hotspots and keyboard focus */
 enum {
 	HID_NONE = 0, HID_BACK, HID_CONT, HID_LIVE, HID_RESCUE,
-	HID_OPT0, HID_OPT1, HID_OPT2, HID_ENC,
+	HID_OPT0, HID_OPT1, HID_OPT2, HID_OPT3, HID_OPT4, HID_OPT5,
+	HID_ENC,
 	HID_FLD0, HID_FLD1, HID_FLD2, HID_FLD3, HID_FLD4, HID_FLD5,
-	HID_ADDUSER, HID_SAVE,
+	HID_ADDUSER, HID_SAVE, HID_SKIP,
 	HID_HW0, HID_HW1, HID_HW2, HID_HW3,
 	HID_DD0, HID_DD1, HID_DD2, HID_DD3,
 	HID_DD4, HID_DD5, HID_DD6, HID_DD7,
@@ -100,13 +101,42 @@ void loc_country_defaults(int country, int *tz, int *lang, int *kmap);
 
 /* accounts screen state (owned by main, drawn by the renderer) */
 typedef struct {
-	char host[32];
 	char pw[32], pw2[32];           /* root password + confirmation */
 	char user[32];                  /* optional first user          */
 	char userpw[32], userpw2[32];   /* its password + confirmation  */
 	int user_open;                  /* user section expanded        */
 	int tried;                      /* Continue pressed with bad pw */
 } acctstate;
+
+/* network screen state */
+typedef struct {
+	char name[16];                  /* em0                          */
+	char kind[48];                  /* Ethernet / Wi-Fi (chip)      */
+	int link;                       /* 1 = link up                  */
+	char addr[96];                  /* "DHCP · 192.168.1.42/24 ..." */
+	char ip4[48], ip6[64];          /* raw addresses, if any        */
+} netif_t;
+
+typedef struct {
+	char host[64];
+	int host_auto;                  /* still the guessed value      */
+	char gw4[48];                   /* default IPv4 route           */
+	char dns[48];                   /* first resolv.conf nameserver */
+	netif_t ifs[3];
+	int nifs, sel;
+} netstate;
+
+/* per-interface address configuration (spec screen 06) */
+typedef struct {
+	int v4mode;                     /* 0 DHCP   1 static  2 off     */
+	int v6mode;                     /* 0 SLAAC  1 static  2 off     */
+	char v4addr[44], v4gw[44];      /* static IPv4 addr/prefix + gw */
+	char v6addr[44], v6gw[44];      /* static IPv6 addr/prefix + gw */
+} addrstate;
+
+void screen_network(surface *s, const netstate *st, int focus);
+void screen_addresses(surface *s, const addrstate *st, const netstate *ns,
+    int focus);
 
 /* screens */
 void screen_welcome(surface *s, int pressed, int focus);
