@@ -26,7 +26,7 @@ Later: boot-only/disc1/dvd1 image types, desktop-environment
 installation (UI selection exists from stage 1), riscv64, mass
 deployment / network install as specified.
 
-Status of each specified element against `fbproto/`, ordered by
+Status of each specified element against `freebsd-vt-install/`, ordered by
 milestone within stage 1:
 
 ## M1 — Reported bugs + interaction framework

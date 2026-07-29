@@ -1,4 +1,4 @@
-# fbproto — FreeBSD installer prototype, milestone 1
+# freebsd-vt-install — FreeBSD installer prototype, milestone 1
 
 Renders the installer's welcome screen directly on the vt(4) console
 framebuffer. No Xorg, no Wayland, no ports — base system only.
@@ -26,13 +26,13 @@ framebuffer. No Xorg, no Wayland, no ports — base system only.
 3. Install FreeBSD normally (this stock install is your dev box), enable
    sshd. The Xen PV drivers (xn0 network, xbd/ada disk) attach
    automatically from GENERIC.
-4. Copy this directory over (`scp -r fbproto vm:`), then in the VM:
+4. Copy this directory over (`scp -r freebsd-vt-install vm:`), then in the VM:
 
-       cd fbproto && make
+       cd freebsd-vt-install && make
 
 5. Run it **on the console**, not in the ssh session:
-   - either log in on the VM console (XO's VNC view) and run `./fbproto`,
-   - or from ssh, target the console tty: `./fbproto /dev/ttyv0`
+   - either log in on the VM console (XO's VNC view) and run `./freebsd-vt-install`,
+   - or from ssh, target the console tty: `./freebsd-vt-install /dev/ttyv0`
      (run as root; the XO console shows the result).
 
    Keys on the console: `q`/`Esc` quit, `r` redraws. Alt+F2 switches
@@ -46,7 +46,7 @@ framebuffer. No Xorg, no Wayland, no ports — base system only.
 ## Troubleshooting
 
 - `FBIOGTYPE: Inappropriate ioctl` — you ran it inside ssh/tmux without
-  the tty argument, or the console is syscons. Use `./fbproto /dev/ttyv0`.
+  the tty argument, or the console is syscons. Use `./freebsd-vt-install /dev/ttyv0`.
 - `unsupported framebuffer` / garbage colors — the VM booted BIOS mode.
   Switch the VM to UEFI firmware. Note that a *depth* of 24 is normal
   and fine: efifb reports color depth, while pixels are usually stored
@@ -58,7 +58,7 @@ framebuffer. No Xorg, no Wayland, no ports — base system only.
   the default on UTM arm64). It forbids mmap because every screen
   update must be pushed to the host with explicit flush commands,
   which a foreign process writing through mmap can't send. Rebuilding
-  fbproto can't help — the kernel must hand the console to efifb: set
+  freebsd-vt-install can't help — the kernel must hand the console to efifb: set
   the VM display device to standalone **ramfb** ("ram framebuffer
   standalone device"). The hybrid **virtio-ramfb** does *not* work
   with the hint: its ramfb half is a linear framebuffer and efifb
@@ -72,7 +72,7 @@ framebuffer. No Xorg, no Wayland, no ports — base system only.
   `efi_max_resolution="1024x768"` in loader.conf (or `gop set` at
   the loader prompt each boot). Verify after boot:
   `dmesg | egrep 'efifb|vtgpu'`.
-- Black screen after the mmap error (older builds) — fbproto had
+- Black screen after the mmap error (older builds) — freebsd-vt-install had
   switched to a fresh blank vt and exited before its restore handler
   was registered. Press Alt+F1, or from ssh:
   `vidcontrol -s 1 < /dev/ttyv0`. Fixed: cleanup is now registered
@@ -102,7 +102,7 @@ Alt+F2 log.
 
 ## Milestone 2 (when this works)
 
-Take the official memstick image, `mdconfig` + mount it, copy `fbproto`
+Take the official memstick image, `mdconfig` + mount it, copy `freebsd-vt-install`
 in, and point `/etc/rc.local` (which normally execs bsdinstall) at it.
 `dd` the image onto a VM disk, boot — your installer now owns the boot
 path end to end.

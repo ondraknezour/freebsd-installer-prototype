@@ -1,6 +1,6 @@
 # virtio_gpu mmap patch
 
-Lets userland mmap the virtio-gpu console framebuffer — makes fbproto
+Lets userland mmap the virtio-gpu console framebuffer — makes freebsd-vt-install
 (and Xorg scfb) work in QEMU/KVM/UTM guests whose console is vtgpu.
 
 ## Why
@@ -57,7 +57,7 @@ The patch was generated against main and applies cleanly to 15.x; if
 
 ## Test
 
-    cd fbproto && make clean && make && ./fbproto
+    cd freebsd-vt-install && make clean && make && ./freebsd-vt-install
 
 Expected: welcome screen renders; keypresses take effect within ~100 ms
 (the flush tick). If it feels sluggish, lower the callout period in

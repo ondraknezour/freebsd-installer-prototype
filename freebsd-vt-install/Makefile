@@ -3,7 +3,7 @@
 # On FreeBSD (the real thing):      make
 # On any host (render test only):   make test && ./test_bmp
 
-PROG=	fbproto
+PROG=	freebsd-vt-install
 CFLAGS+=	-O2 -Wall -Wextra
 
 all: ${PROG}
