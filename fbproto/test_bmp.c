@@ -127,6 +127,19 @@ int main(int argc, char **argv)
 		}
 		screen_disk(&s, 0, 0, 1); save(&s, "shot-disk.bmp");
 		{
+			static compstate cp = { .lib32 = 1, .dev_open = 1,
+			    .dev = { 1, 0, 0, 0 } };
+			screen_components(&s, &cp, 2);
+			save(&s, "shot-components.bmp");
+		}
+		{
+			static svcstate sv = { .svc = { 1, 1, 0, 1 },
+			    .hard_open = 1, .hard = { 0, 0, 0, 0, 0, 1,
+			    0, 1, 0, 0, 0, 0 } };
+			screen_services(&s, &sv, 4);
+			save(&s, "shot-services.bmp");
+		}
+		{
 			static acctstate ac;
 			snprintf(ac.pw, sizeof(ac.pw), "tajneheslo");
 			snprintf(ac.pw2, sizeof(ac.pw2), "tajneheslo");

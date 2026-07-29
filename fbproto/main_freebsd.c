@@ -36,8 +36,8 @@
 
 #define CFG_PATH "/tmp/installerconfig"
 
-enum { SC_WELCOME, SC_LOC, SC_HW, SC_NET, SC_ADDR, SC_DISK, SC_ACCT,
-    SC_SUM, SC_DONE, SC_N };
+enum { SC_WELCOME, SC_LOC, SC_HW, SC_NET, SC_ADDR, SC_DISK, SC_COMP,
+    SC_ACCT, SC_SVC, SC_SUM, SC_DONE, SC_N };
 
 static int tty = -1, mfd = -1;
 static int vtnum = -1, prev_vt = -1;
@@ -56,6 +56,8 @@ static int dsel = 0, denc = 1;
 static acctstate acst;
 static netstate net;
 static addrstate adst;
+static compstate comp;
+static svcstate svc = { .svc = { 1, 1, 0, 1 } };
 static int sum_saved;                   /* summary: config exported */
 static hwitem hw[4];
 static int hwn, hwchk[4];
@@ -398,10 +400,40 @@ export_config(void)
 	} else {
 		fprintf(f, "PARTITIONS=ada0\n");
 	}
-	fprintf(f, "DISTRIBUTIONS=\"kernel.txz base.txz\"\n\n");
+	fprintf(f, "DISTRIBUTIONS=\"kernel.txz base.txz%s%s%s%s%s\"\n\n",
+	    comp.lib32 ? " lib32.txz" : "",
+	    comp.dev[0] ? " src.txz" : "",
+	    comp.dev[1] ? " ports.txz" : "",
+	    comp.dev[2] ? " base-dbg.txz kernel-dbg.txz" : "",
+	    comp.dev[3] ? " tests.txz" : "");
 	fprintf(f, "#!/bin/sh\n");
 	fprintf(f, "sysrc hostname=\"%s\"\n", net.host);
-	fprintf(f, "sysrc sshd_enable=YES ntpd_enable=YES\n");
+	fprintf(f, "sysrc sshd_enable=%s ntpd_enable=%s powerd_enable=%s "
+	    "dumpdev=%s\n",
+	    svc.svc[0] ? "YES" : "NO", svc.svc[1] ? "YES" : "NO",
+	    svc.svc[2] ? "YES" : "NO", svc.svc[3] ? "AUTO" : "NO");
+	{
+		/* hardening: sysctl.conf lines / rc knobs per option */
+		static const char *hcmd[SVC_NHARD] = {
+	"echo security.bsd.see_other_uids=0 >> /etc/sysctl.conf",
+	"echo security.bsd.see_other_gids=0 >> /etc/sysctl.conf",
+	"echo security.bsd.see_jail_proc=0 >> /etc/sysctl.conf",
+	"echo security.bsd.unprivileged_read_msgbuf=0 >> /etc/sysctl.conf",
+	"echo security.bsd.unprivileged_proc_debug=0 >> /etc/sysctl.conf",
+	"echo kern.randompid=1 >> /etc/sysctl.conf",
+	"echo security.bsd.stack_guard_page=1 >> /etc/sysctl.conf",
+	"sysrc clear_tmp_enable=YES",
+	"sysrc syslogd_flags=-ss",
+	"sysrc sendmail_enable=NONE",
+	"sed -i '' 's/unknown.*off.secure/unknown off insecure/' /etc/ttys",
+	"echo kern.coredump=0 >> /etc/sysctl.conf",
+		};
+		int i;
+
+		for (i = 0; i < SVC_NHARD; i++)
+			if (svc.hard[i])
+				fprintf(f, "%s\n", hcmd[i]);
+	}
 	if (net.nifs > 0) {
 		const char *ifn = net.ifs[net.sel].name;
 
@@ -504,7 +536,9 @@ draw(void)
 	case SC_NET:     screen_network(&scr, &net, focus); break;
 	case SC_ADDR:    screen_addresses(&scr, &adst, &net, focus); break;
 	case SC_DISK:    screen_disk(&scr, dsel, focus, denc); break;
+	case SC_COMP:    screen_components(&scr, &comp, focus); break;
 	case SC_ACCT:    screen_accounts(&scr, &acst, focus); break;
+	case SC_SVC:     screen_services(&scr, &svc, focus); break;
 	case SC_SUM:     screen_summary(&scr, dsel, denc, net.host, focus,
 	                     sum_saved); break;
 	case SC_DONE:    screen_done(&scr, CFG_PATH); break;
@@ -654,6 +688,22 @@ ui_activate(int id)
 		else if (id >= HID_OPT3 && id <= HID_OPT5)
 			adst.v6mode = id - HID_OPT3;
 		break;
+	case SC_COMP:
+		if (id == HID_OPT0)
+			comp.lib32 = !comp.lib32;
+		else if (id == HID_ACC)
+			comp.dev_open = !comp.dev_open;
+		else if (id >= HID_DD0 && id <= HID_DD3)
+			comp.dev[id - HID_DD0] = !comp.dev[id - HID_DD0];
+		break;
+	case SC_SVC:
+		if (id >= HID_OPT0 && id <= HID_OPT3)
+			svc.svc[id - HID_OPT0] = !svc.svc[id - HID_OPT0];
+		else if (id == HID_ACC)
+			svc.hard_open = !svc.hard_open;
+		else if (id >= HID_DD0 && id <= HID_DD11)
+			svc.hard[id - HID_DD0] = !svc.hard[id - HID_DD0];
+		break;
 	case SC_SUM:
 		if (id == HID_SAVE && export_config() == 0)
 			sum_saved = 1;
@@ -785,7 +835,8 @@ handle_key(char c)
 		} else if (sc == SC_LOC && id >= HID_FLD0 && id <= HID_FLD3) {
 			ui_activate(id);        /* open the dropdown */
 		} else if (id == HID_LIVE || id == HID_RESCUE ||
-		    id == HID_ADDUSER || id == HID_SAVE || id == HID_SKIP) {
+		    id == HID_ADDUSER || id == HID_SAVE || id == HID_SKIP ||
+		    id == HID_ACC) {
 			ui_activate(id);
 		} else {
 			go(1);                  /* default action */

@@ -83,8 +83,8 @@ milestone within stage 1:
 - [ ] 07c manual partitioning: staged in-memory plan, proportional map,
       inline Edit/Delete/Add rows, Undo all, "Auto layout instead",
       nothing-written-yet sentence
-- [ ] 08 components: base locked visible, lib32, Development accordion
-      with count
+- [x] 08 components: base locked visible, lib32, Development accordion
+      with count; exports DISTRIBUTIONS line
 - [ ] 08b install source: pkgbase vs distribution sets; media vs mirror
       split with per-item source and size; auto-probed fastest mirror,
       overridable; appears only when something is missing from media
@@ -96,8 +96,8 @@ milestone within stage 1:
       installerconfig) — DONE; still missing: eye/reveal toggle,
       SSH-for-root checkbox (default off), hostname moves to network
       screen when that screen exists
-- [ ] 12 services: sshd/ntpd/powerd/dumpdev cards; hardening accordion
-      "N of 12"
+- [x] 12 services: sshd/ntpd/powerd/dumpdev cards; hardening accordion
+      "N of 12" (two-column rows); exports sysrc + sysctl.conf lines
 - [ ] 13 summary: every decision one row, row-jump editing; single red
       warning w/ full disk identity + serial; "Erase X and install";
       "Save as install script…"; network-loaded banner in review mode

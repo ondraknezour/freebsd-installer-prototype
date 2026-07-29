@@ -52,6 +52,8 @@ enum {
 	HID_HW0, HID_HW1, HID_HW2, HID_HW3,
 	HID_DD0, HID_DD1, HID_DD2, HID_DD3,
 	HID_DD4, HID_DD5, HID_DD6, HID_DD7,
+	HID_DD8, HID_DD9, HID_DD10, HID_DD11,
+	HID_ACC,                        /* accordion header toggle */
 };
 
 /*
@@ -137,6 +139,26 @@ typedef struct {
 void screen_network(surface *s, const netstate *st, int focus);
 void screen_addresses(surface *s, const addrstate *st, const netstate *ns,
     int focus);
+
+/* optional components (spec screen 08) */
+typedef struct {
+	int lib32;
+	int dev_open;
+	int dev[4];             /* src, ports, debug symbols, tests */
+} compstate;
+
+/* services at boot (spec screen 12) */
+typedef struct {
+	int svc[4];             /* sshd, ntpd, powerd, dumpdev */
+	int hard_open;
+	int hard[12];           /* hardening options */
+} svcstate;
+
+#define SVC_NHARD 12
+const char *svc_hard_label(int idx);
+
+void screen_components(surface *s, const compstate *st, int focus);
+void screen_services(surface *s, const svcstate *st, int focus);
 
 /* screens */
 void screen_welcome(surface *s, int pressed, int focus);

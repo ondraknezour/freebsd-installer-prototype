@@ -911,6 +911,212 @@ void screen_addresses(surface *s, const addrstate *st, const netstate *ns,
 	footer(s, cx, y + h6 + 24, "Continue →", NULL);
 }
 
+/* small checkbox row (accordion items, option lists) */
+static void chk_row(surface *s, int x, int y, int w, const char *lab,
+    const char *note, int on, int id)
+{
+	int f;
+
+	f = ui_item(x, y, w, 30, id);
+	if (on) {
+		rrect(s, x, y + 7, 15, 15, 3, C_RED);
+		ptext(s, x + 2, y + 5, F_SM, "✓", 0xffffff);
+	} else {
+		rrect_line(s, x, y + 7, 15, 15, 3, 2,
+		    f ? C_RED : 0xc5c1b8);
+	}
+	ptext(s, x + 26, y + 5, F_SM, lab, f ? C_TEXT : C_HDR);
+	if (note != NULL)
+		ptext(s, x + 26 + ptext_w(F_SM, lab) + 10, y + 5, F_SM,
+		    note, C_MUT);
+	if (f)
+		rect(s, x + 26, y + 26, ptext_w(F_SM, lab), 2, C_RED);
+}
+
+/* accordion header card; returns its height (56) */
+static void acc_header(surface *s, int x, int y, int w, const char *title,
+    const char *sub, int nsel, int ntot, int open)
+{
+	char cnt[32];
+	int f, bw;
+
+	f = ui_item(x, y, w, 56, HID_ACC);
+	if (f) {
+		soft_shadow(s, x, y, w, 56, 8);
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 2, C_RED);
+	} else {
+		rrect(s, x, y, w, 56, 8, C_CARD);
+		rrect_line(s, x, y, w, 56, 8, 1, C_BORDER);
+	}
+	ptext(s, x + 18, y + 8, F_SMB, title, C_HDR);
+	ptext(s, x + 18, y + 30, F_SM, sub, C_MUT);
+	snprintf(cnt, sizeof(cnt), "%d of %d %s", nsel, ntot,
+	    open ? "▾" : "▶");
+	bw = ptext_w(F_SM, cnt) + 24;
+	rrect_line(s, x + w - 16 - bw, y + 13, bw, 30, 8, 1, C_SEG);
+	ptext(s, x + w - 16 - bw + 12, y + 17, F_SM, cnt, C_HDR);
+}
+
+void screen_components(surface *s, const compstate *st, int focus)
+{
+	static const char *devlab[4] = {
+		"System sources", "Ports tree", "Debug symbols",
+		"Test suite" };
+	static const char *devnote[4] = {
+		"/usr/src", "/usr/ports", "base-dbg, kernel-dbg",
+		"/usr/tests" };
+	int cx = (s->w - 640) / 2, cy = (s->h - 560) / 2;
+	int y, i, f, nsel = 0;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	ui_reset(focus);
+	fill(s, C_CANVAS);
+	header(s, "Components", 6);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "Optional components", C_TEXT);
+	ptext(s, cx + 48, cy + 104, F_SM,
+	    "The base system is always installed.", C_SEC);
+
+	/* base system — visible but locked */
+	y = cy + 140;
+	rrect(s, cx + 48, y, 544, 56, 8, C_CARD);
+	rrect_line(s, cx + 48, y, 544, 56, 8, 1, C_BORDER);
+	rrect(s, cx + 68, y + 20, 15, 15, 3, 0xc5c1b8);
+	ptext(s, cx + 70, y + 18, F_SM, "✓", 0xffffff);
+	ptext(s, cx + 96, y + 8, F_SM, "Base system", C_MUT);
+	ptext(s, cx + 96, y + 30, F_SM, "Required", C_MUT);
+
+	/* lib32 */
+	y += 68;
+	f = ui_item(cx + 48, y, 544, 56, HID_OPT0);
+	if (f) {
+		soft_shadow(s, cx + 48, y, 544, 56, 8);
+		rrect(s, cx + 48, y, 544, 56, 8, C_CARD);
+		rrect_line(s, cx + 48, y, 544, 56, 8, 2, C_RED);
+	} else {
+		rrect(s, cx + 48, y, 544, 56, 8, C_CARD);
+		rrect_line(s, cx + 48, y, 544, 56, 8, 1, C_BORDER);
+	}
+	if (st->lib32) {
+		rrect(s, cx + 68, y + 20, 15, 15, 3, C_RED);
+		ptext(s, cx + 70, y + 18, F_SM, "✓", 0xffffff);
+	} else {
+		rrect_line(s, cx + 68, y + 20, 15, 15, 3, 2, 0xc5c1b8);
+	}
+	ptext(s, cx + 96, y + 8, F_SMB, "lib32", C_TEXT);
+	ptext(s, cx + 96, y + 30, F_SM, "32-bit compatibility libraries",
+	    C_SEC);
+
+	/* development accordion */
+	y += 68;
+	for (i = 0; i < 4; i++)
+		nsel += st->dev[i];
+	acc_header(s, cx + 48, y, 544, "Development",
+	    "Sources, ports, debugging", nsel, 4, st->dev_open);
+	if (st->dev_open) {
+		y += 56;
+		rrect(s, cx + 48, y, 544, 4 * 30 + 16, 8, C_CARD);
+		rrect_line(s, cx + 48, y, 544, 4 * 30 + 16, 8, 1, C_HAIR);
+		for (i = 0; i < 4; i++)
+			chk_row(s, cx + 88, y + 8 + i * 30, 464, devlab[i],
+			    devnote[i], st->dev[i], HID_DD0 + i);
+		y += 4 * 30 + 16;
+	} else {
+		y += 56;
+	}
+
+	footer(s, cx, y + 24, "Continue →", NULL);
+}
+
+const char *
+svc_hard_label(int idx)
+{
+	static const char *labs[SVC_NHARD] = {
+		"Hide other users' procs",
+		"Hide other groups' procs",
+		"Hide jail processes",
+		"No msgbuf for unprivileged",
+		"No debug for unprivileged",
+		"Randomize process IDs",
+		"Stack guard page",
+		"Clean /tmp at boot",
+		"No syslogd network socket",
+		"Disable sendmail",
+		"Single-user mode password",
+		"Disable core dumps",
+	};
+
+	return (idx >= 0 && idx < SVC_NHARD) ? labs[idx] : "?";
+}
+
+void screen_services(surface *s, const svcstate *st, int focus)
+{
+	static const char *slab[4] = { "sshd", "ntpd", "powerd", "dumpdev" };
+	static const char *ssub[4] = {
+		"Remote access", "Time sync", "CPU power management",
+		"Kernel crash dumps" };
+	int cx = (s->w - 640) / 2, cy = (s->h - 620) / 2;
+	int y, i, f, x, nsel = 0;
+
+	if (cx < 0) cx = 0;
+	if (cy < 0) cy = 0;
+	ui_reset(focus);
+	fill(s, C_CANVAS);
+	header(s, "Services", 9);
+
+	ptext(s, cx + 48, cy + 60, F_LG, "Services at boot", C_TEXT);
+	ptext(s, cx + 48, cy + 104, F_SM,
+	    "Start these automatically on the installed system.", C_SEC);
+
+	y = cy + 140;
+	for (i = 0; i < 4; i++) {
+		x = cx + 48 + (i % 2) * 280;
+		if (i == 2)
+			y += 66;
+		f = ui_item(x, y, 264, 56, HID_OPT0 + i);
+		if (f) {
+			soft_shadow(s, x, y, 264, 56, 8);
+			rrect(s, x, y, 264, 56, 8, C_CARD);
+			rrect_line(s, x, y, 264, 56, 8, 2, C_RED);
+		} else {
+			rrect(s, x, y, 264, 56, 8, C_CARD);
+			rrect_line(s, x, y, 264, 56, 8, 1, C_BORDER);
+		}
+		if (st->svc[i]) {
+			rrect(s, x + 18, y + 20, 15, 15, 3, C_RED);
+			ptext(s, x + 20, y + 18, F_SM, "✓", 0xffffff);
+		} else {
+			rrect_line(s, x + 18, y + 20, 15, 15, 3, 2, 0xc5c1b8);
+		}
+		ptext(s, x + 46, y + 8, F_SMB, slab[i],
+		    st->svc[i] ? C_TEXT : C_HDR);
+		ptext(s, x + 46, y + 30, F_SM, ssub[i], C_SEC);
+	}
+
+	y += 80;
+	for (i = 0; i < SVC_NHARD; i++)
+		nsel += st->hard[i];
+	acc_header(s, cx + 48, y, 544, "Security hardening",
+	    "Hide processes, randomize PIDs, disable core dumps…",
+	    nsel, SVC_NHARD, st->hard_open);
+	y += 56;
+	if (st->hard_open) {
+		int rows = SVC_NHARD / 2;
+		rrect(s, cx + 48, y, 544, rows * 30 + 16, 8, C_CARD);
+		rrect_line(s, cx + 48, y, 544, rows * 30 + 16, 8, 1, C_HAIR);
+		for (i = 0; i < SVC_NHARD; i++)
+			chk_row(s, cx + 68 + (i % 2) * 272,
+			    y + 8 + (i / 2) * 30, 256,
+			    svc_hard_label(i), NULL, st->hard[i],
+			    HID_DD0 + i);
+		y += rows * 30 + 16;
+	}
+
+	footer(s, cx, y + 24, "Continue →", NULL);
+}
+
 void screen_disk(surface *s, int sel, int focus, int encrypt)
 {
 	static const char *names[3] = {
